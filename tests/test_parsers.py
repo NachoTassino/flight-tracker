@@ -71,6 +71,97 @@ def test_build_report_for_site(tmp_path):
     rep = build_report(args, ["google_flights", "ignav", "aviasales"], [a, b], {"aviasales": ["x"]})
     assert rep["search"]["origin"] == "EZE" and rep["best"]["price"] == 1500
     assert [c["source"] for c in rep["confirmed_by"]] == ["ignav"]
-    assert rep["sources"]["aviasales"] == {"offers": 0, "errors": ["x"], "error_count": 1}
+    assert rep["sources"]["aviasales"]["errors"] == ["x"] and rep["sources"]["aviasales"]["error_count"] == 1
+    assert rep["calendar"][0]["price"] == 1500 and rep["offers"][0]["nights"] == 21
     write_json(tmp_path / "d" / "latest.json", rep)
     assert json.loads((tmp_path / "d" / "latest.json").read_text())["offers"][1]["source"] == "ignav"
+
+
+def test_bags_from_text():
+    from flightscan.sources.base import bags_from_text
+    assert bags_from_text(["Checked baggage for a fee", "Wi-Fi"])[:2] == (0, None)
+    assert bags_from_text(["1 free carry-on", "1st checked bag: 99"])[:2] == (0, 1)
+    assert bags_from_text(["2 checked bags included"])[:2] == (2, None)
+    assert bags_from_text(["Average legroom (31 in)"]) == (None, None, None)
+
+
+def test_serpapi_bags_and_calendar():
+    payload = {"best_flights": [{"price": 1399, "extensions": ["Checked baggage for a fee"], "flights": [
+        {"airline": "Emirates", "departure_airport": {"id": "EZE", "time": "2027-03-10 21:40"},
+         "arrival_airport": {"id": "NRT", "time": "2027-03-12 17:05"}}]}]}
+    [o] = SerpApiSource().parse(payload, REQ)
+    assert (o.bags_checked, o.arrive_time) == (0, "17:05")
+    cal = SerpApiSource().parse_calendar({"prices": [
+        {"outbound_date": "2027-03-10", "return_date": "2027-03-31", "price": 1300},
+        {"outbound_date": "2027-03-11", "return_date": "2027-04-01"}]}, "EZE", "NRT", "USD")
+    assert [(c.depart_date, c.price, c.kind, c.nights) for c in cal] == [("2027-03-10", 1300, "calendar", 21)]
+
+
+def test_ignav_bags_booking_and_calendar():
+    payload = {"itineraries": [{"price": {"amount": 1500, "currency": "USD"}, "ignav_id": "abc",
+                                "bags": {"checked": 1, "carry_on": 1},
+                                "outbound": {"segments": [{"departure_airport": "EZE", "arrival_airport": "NRT",
+                                                           "departure_time_local": "2027-03-10T13:05:00",
+                                                           "arrival_time_local": "2027-03-12T06:00:00"}]},
+                                "inbound": {"segments": [{"departure_time_local": "2027-03-31T10:00:00"}]}}]}
+    [o] = IgnavSource().parse(payload, REQ)
+    assert (o.bags_checked, o.bags_carry_on, o.ref, o.return_time) == (1, 1, "abc", "10:00")
+    IgnavSource.apply_booking_links(o, {"booking_options": [
+        {"legs": ["outbound"], "links": [{"provider_name": "Cheap OTA", "url": "x.com", "price": {"amount": 1}}]},
+        {"legs": ["outbound", "inbound"], "links": [
+            {"provider_name": "Qatar Airways", "fare_name": "Economy Classic", "url": "qatarairways.com/b",
+             "price": {"amount": 1510}}]}]})
+    assert (o.link, o.book_with, o.fare_name) == ("https://qatarairways.com/b", "Qatar Airways", "Economy Classic")
+    cal = IgnavSource().parse_calendar({"dates": [
+        {"departure_date": "2027-03-10", "return_date": "2027-03-31", "price": {"amount": 1200}, "status": "priced"},
+        {"departure_date": "2027-03-11", "return_date": "2027-04-01", "price": None, "status": "no_price"}]},
+        "EZE", "NRT", "USD")
+    assert [(c.depart_date, c.price) for c in cal] == [("2027-03-10", 1200)]
+
+
+def test_calendar_chunks():
+    assert TravelpayoutsSource().calendar_chunks(date(2027, 1, 20), date(2027, 3, 5)) == [
+        (date(2027, 1, 20), date(2027, 1, 31)), (date(2027, 2, 1), date(2027, 2, 28)), (date(2027, 3, 1), date(2027, 3, 5))]
+    chunks = IgnavSource().calendar_chunks(date(2027, 1, 1), date(2027, 3, 1))
+    assert chunks[0] == (date(2027, 1, 1), date(2027, 1, 31)) and chunks[-1][1] == date(2027, 3, 1)
+
+
+def test_anytime_sweep_then_recheck(monkeypatch, tmp_path):
+    """No --depart: calendars pick the cheapest dates, then only those dates are searched live."""
+    import json
+    from flightscan import scan
+    from flightscan.sources.base import Source
+
+    searched = []
+
+    class FakeCal(Source):
+        name = "ignav"
+        calendar_days = 31
+
+        def calendar(self, o, d, a, b, stay, base):
+            return [Offer(self.name, 1000 + i * 10 + stay, "USD", o, d, (a + timedelta(i)).isoformat(),
+                          (a + timedelta(i + stay)).isoformat(), kind="calendar") for i in range((b - a).days + 1)]
+
+        def search(self, req):
+            searched.append((req.depart, req.return_date))
+            return [Offer(self.name, 990, "USD", req.origin, req.destination, req.depart.isoformat(),
+                          req.return_date.isoformat(), ["Qatar Airways"], 1, bags_checked=2)]
+
+    from datetime import timedelta
+    monkeypatch.setitem(scan.ALL_SOURCES, "ignav", FakeCal)
+    out = tmp_path / "r.json"
+    rc = scan.main(["--to", "NRT", "--sources", "ignav", "--earliest", "2027-03-01", "--latest", "2027-04-15",
+                    "--nights", "14-21", "--recheck", "2", "--json", str(out)])
+    assert rc == 0
+    assert searched and all(d.isoformat().startswith("2027-03-01") or d.isoformat().startswith("2027-04-01")
+                            for d, _ in searched)
+    rep = json.loads(out.read_text())
+    assert rep["search"]["mode"] == "anytime" and len(rep["calendar"]) == 46
+    assert rep["offers"][0]["bags_checked"] == 2 and rep["offers"][0]["nights"] == 14
+
+
+def test_google_hhmm_handles_short_times():
+    from flightscan.sources.google_flights import hhmm
+    assert hhmm((7, 5)) == "07:05"
+    assert hhmm((7,)) == "07:00"
+    assert hhmm(None) is None

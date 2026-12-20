@@ -34,16 +34,33 @@ class Offer:
     stops: int | None = None          # outbound stops
     duration_min: int | None = None   # outbound duration
     depart_time: str | None = None    # local HH:MM if known
-    link: str | None = None
-    note: str | None = None           # e.g. "cached price"
+    link: str | None = None           # where to book or see this fare
+    note: str | None = None           # e.g. "cached" price
+    arrive_time: str | None = None    # local HH:MM at the destination, if known
+    return_time: str | None = None    # local HH:MM of the return flight, if known
+    bags_checked: int | None = None   # checked bags included per adult (None = unknown)
+    bags_carry_on: int | None = None  # carry-on bags included per adult (None = unknown)
+    bags_note: str | None = None      # baggage text from the source, e.g. "Checked baggage for a fee"
+    book_with: str | None = None      # seller behind `link`, e.g. "Qatar Airways"
+    fare_name: str | None = None      # e.g. "Economy Classic"
+    kind: str = "flight"              # "flight" = an itinerary; "calendar" = a price for a date pair only
+    ref: str | None = None            # source-specific id, e.g. Ignav's ignav_id (not exported)
 
     @property
     def airline_label(self) -> str:
         return ", ".join(dict.fromkeys(a for a in self.airlines if a)) or "?"
 
+    @property
+    def nights(self) -> int | None:
+        if not self.return_date:
+            return None
+        return (date.fromisoformat(self.return_date) - date.fromisoformat(self.depart_date)).days
+
     def to_dict(self) -> dict:
         d = asdict(self)
+        d.pop("ref")
         d["airlines"] = self.airline_label
+        d["nights"] = self.nights
         return d
 
 
