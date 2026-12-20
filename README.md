@@ -74,31 +74,30 @@ python -m flightscan --to JAPAN --depart 2027-03-10 --return 2027-03-31
 
 ## Usage
 
-### Any date (recommended)
+### Default: two one-way flights, any date
 
-Leave out `--depart` and flightscan looks at **every departure day** for about the next 11 months,
-finds the cheapest days, then rechecks those days live on every source for the exact flights,
-times, bags and booking links.
+With no dates, flightscan searches **one-way flights both ways**: Buenos Aires to Japan for
+every departure day in about the next 10 months, and Japan to Buenos Aires for every day up to
+30 days after that. It then pairs each outbound flight with the **cheapest return that leaves 1 to
+30 days later**, and shows the cheapest pairs with both links and the total. The total doesn't
+include bags. The two tickets are separate, and the return may leave from another Japanese airport.
 
 ```powershell
-# Buenos Aires to Japan, round trip of 14 to 21 nights, any date
-python -m flightscan --to JAPAN --nights 14-21
-
-# Only between May and October, and publish to the website
-python -m flightscan --to JAPAN --earliest 2027-05-01 --latest 2027-10-31 --nights 14-21 --site
+python -m flightscan --to JAPAN --site                 # pair returns 1-30 days later (default)
+python -m flightscan --to JAPAN --nights 10-30 --site  # stay at least 10 days
+python -m flightscan --to JAPAN --earliest 2027-05-01 --latest 2027-10-31
 ```
 
-How it covers every date without thousands of searches: three sources have price calendars.
-SerpApi prices up to 60 departure days per call, Ignav 31 days per call, and Aviasales a whole
-month per call (cached prices). With `--to JAPAN` (3 airports) and the full 11 months, a scan uses
-about 54 SerpApi searches (the free plan has 250 a month, so about 4 full scans), 33 Ignav requests
-and 36 Aviasales calls, plus the live rechecks. `--max-calls` (default 60) caps each source; above
-it, flightscan prices only the middle trip length (that is why Ignav uses 33, not 99). The cheapest
-`--recheck` date pairs (default 5) are then searched live on every source, including Google Flights.
+With API keys, price calendars cover the dates in a few calls per source (SerpApi 60 days per
+call, Ignav 31, Aviasales one month), and only the cheapest `--recheck` pairs (default 8) are then
+searched live. Without keys it searches Google Flights for every day in both directions, about
+1,900 searches; `--step 2` halves that. `--max-calls` (default 60) caps calendar calls per source.
 
-Without any API key there is no calendar, so it searches Google Flights for every departure day
-instead (about 330 days x 3 airports, so roughly 1,000 searches; slower, and Google blocks some).
-`--step 2` searches every other day to halve that.
+### Round trips instead
+
+```powershell
+python -m flightscan --to JAPAN --round-trip --nights 14-21
+```
 
 ### Fixed dates
 
@@ -132,7 +131,7 @@ Live page: https://nachotassino.github.io/flight-tracker/docs/
 To publish a scan, add `--site`, then commit and push the results file:
 
 ```powershell
-python -m flightscan --to JAPAN --nights 14-21 --site
+python -m flightscan --to JAPAN --site
 git add docs/data/latest.json
 git commit -m "New scan"
 git push

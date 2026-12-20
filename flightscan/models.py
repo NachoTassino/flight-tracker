@@ -43,6 +43,7 @@ class Offer:
     bags_note: str | None = None      # baggage text from the source, e.g. "Checked baggage for a fee"
     book_with: str | None = None      # seller behind `link`, e.g. "Qatar Airways"
     fare_name: str | None = None      # e.g. "Economy Classic"
+    direction: str | None = None      # one-way trips: "out" (home to destination) or "back"
     kind: str = "flight"              # "flight" = an itinerary; "calendar" = a price for a date pair only
     ref: str | None = None            # source-specific id, e.g. Ignav's ignav_id (not exported)
 
