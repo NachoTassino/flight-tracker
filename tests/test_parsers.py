@@ -193,13 +193,18 @@ def test_split_default_searches_both_ways(monkeypatch, tmp_path):
         calendar_days = 31
 
         def calendar(self, o, d, a, b, stay, base):
-            assert stay is None
+            if stay is not None:   # round-trip calendar
+                return [Offer(self.name, 1100 + i, "USD", o, d, (a + timedelta(i)).isoformat(),
+                              (a + timedelta(i + stay)).isoformat(), kind="calendar") for i in range((b - a).days + 1)]
             base_price = 500 if o == "EZE" else 700
             return [Offer(self.name, base_price + i, "USD", o, d, (a + timedelta(i)).isoformat(), kind="calendar")
                     for i in range((b - a).days + 1)]
 
         def search(self, req):
             searched.append((req.origin, req.depart, req.return_date))
+            if req.return_date:
+                return [Offer(self.name, 1000, "USD", req.origin, req.destination, req.depart.isoformat(),
+                              req.return_date.isoformat(), ["Ethiopian"], 2)]
             return [Offer(self.name, 480 if req.origin == "EZE" else 690, "USD", req.origin, req.destination,
                           req.depart.isoformat(), None, ["Ethiopian"], 1, link="https://example.com/x")]
 
@@ -208,11 +213,12 @@ def test_split_default_searches_both_ways(monkeypatch, tmp_path):
     rc = scan.main(["--to", "NRT", "--sources", "ignav", "--earliest", "2027-03-01", "--latest", "2027-03-20",
                     "--json", str(out)])
     assert rc == 0
-    assert all(r is None for _, _, r in searched)                     # one-way searches only
-    assert {o for o, _, _ in searched} == {"EZE", "NRT"}              # both directions
+    assert {o for o, _, r in searched if r is None} == {"EZE", "NRT"}   # one-way, both directions
+    assert any(r is not None for _, _, r in searched)                   # plus round trips
     rep = json.loads(out.read_text())
     assert rep["search"]["mode"] == "split" and rep["search"]["nights"] == "1-30"
     t = rep["best_trip"]
     assert t["out"]["direction"] == "out" and t["back"]["direction"] == "back" and t["total"] == 480 + 690
     assert t["back"]["depart_date"] > t["out"]["depart_date"]
-    assert rep["calendar"][0]["price"] <= 1200
+    assert rep["best_round_trip"]["price"] == 1000 and rep["best_round_trip"]["direction"] == "rt"
+    assert min(c["price"] for c in rep["calendar"]) == 1000
