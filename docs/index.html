@@ -84,6 +84,13 @@
            border-radius: 999px; padding: 5px 10px; }
   .flight { display: grid; grid-template-columns: 1.3fr 1.2fr auto; gap: 16px; padding: 16px 0; border-top: 1px solid var(--border); align-items: center; }
   .flight:first-of-type { border-top: 0; }
+  .flight { cursor: pointer; padding-left: 10px; padding-right: 10px; margin: 0 -10px; border-radius: 10px; }
+  .flight:hover { background: var(--bg); }
+  .flight.cheapest { box-shadow: inset 4px 0 0 var(--good); }
+  .flight.sel { background: var(--bg); outline: 2px solid var(--accent); outline-offset: -2px; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+         color: var(--good); border: 1px solid var(--good); border-radius: 999px; padding: 1px 7px; margin-left: 6px; vertical-align: 2px; }
+  .back { font-size: 13px; margin-left: 8px; text-transform: none; letter-spacing: 0; font-weight: 500; }
   @media (max-width: 680px) { .flight { grid-template-columns: 1fr; gap: 6px; } }
   .flight .when { font-weight: 650; }
   .flight .pr { text-align: right; }
@@ -109,7 +116,7 @@
     <div class="card" id="heroCard">
       <div class="hero">
         <div>
-          <div class="eyebrow">Cheapest flight found</div>
+          <div class="eyebrow"><span id="heroLabel">Cheapest flight found</span><a href="#" class="back hidden" id="backBtn">back to cheapest</a></div>
           <div class="dates" id="heroDates"></div>
           <div class="muted" id="heroNights"></div>
           <div class="legs" id="heroLegs"></div>
@@ -169,7 +176,7 @@ const place = (code) => PLACES[String(code || "").toUpperCase()] || code;
 const site = (src) => SITES[src] || src;
 
 let DATA = null, CUR = "USD";
-const state = { stops: "", bagOnly: false, sort: "price", day: null };
+const state = { stops: "", bagOnly: false, sort: "price", day: null, selected: null };
 
 const money = (v) => new Intl.NumberFormat("en-US", { style: "currency", currency: CUR, maximumFractionDigits: 0 }).format(v);
 const d8 = (iso) => new Date(iso + "T12:00:00");
@@ -230,6 +237,7 @@ function normalize(raw) {
   const d = Array.isArray(raw) ? { offers: raw } : raw;
   d.offers = mergeSame((d.offers || []).filter(o => typeof o.price === "number" && (o.kind || "flight") === "flight"))
     .sort((a, b) => a.price - b.price);
+  d.offers.forEach((o, i) => { o.id = i; });
   if (!d.calendar || !d.calendar.length) {        // older files: build it from the flights
     const m = new Map();
     for (const o of d.offers) if (!m.has(o.depart_date) || o.price < m.get(o.depart_date).price) m.set(o.depart_date, o);
@@ -266,7 +274,11 @@ function load(raw) {
 }
 
 function renderHero() {
-  const b = DATA.offers[0]; if (!b) return;
+  const b = (state.selected != null && DATA.offers[state.selected]) || DATA.offers[0]; if (!b) return;
+  const isCheapest = b.id === 0;
+  $("heroLabel").textContent = isCheapest ? "Cheapest flight found" : "Selected flight";
+  $("backBtn").classList.toggle("hidden", isCheapest);
+  $("heroCard").style.outline = isCheapest ? "" : "2px solid var(--accent)";
   $("heroDates").textContent = b.return_date ? `${fmtFull(b.depart_date)} → ${fmtFull(b.return_date)}` : fmtFull(b.depart_date);
   const n = nightsOf(b);
   $("heroNights").textContent = [n != null ? `${n} nights in ${place(b.destination)}` : `to ${place(b.destination)}`,
@@ -282,7 +294,7 @@ function renderHero() {
   $("heroPer").textContent = `${b.return_date ? "round trip" : "one way"}${(DATA.search?.adults || 1) > 1 ? ", all travelers" : " per person"}`;
   const link = safeUrl(b.link) || googleUrl(b);
   $("heroBtn").href = link; $("heroBtn").textContent = bookLabel(b) + " ↗";
-  const conf = [...(b.sites || []), ...(DATA.confirmed_by || []).map(c => site(c.source))]
+  const conf = [...(b.sites || []), ...(isCheapest ? (DATA.confirmed_by || []).map(c => site(c.source)) : [])]
     .filter((v, i, a) => a.indexOf(v) === i && v !== site(b.source));
   const t = $("heroTrust");
   if (b.direct) {
@@ -359,13 +371,15 @@ function renderList() {
       : `<p class="muted">No flights match these filters.</p>`;
     $("more").textContent = ""; return;
   }
-  const shown = rows.slice(0, 60);
+  const shown = rows;
+  const sel = state.selected ?? 0;
   $("list").innerHTML = shown.map(o => {
     const link = safeUrl(o.link) || googleUrl(o);
     const n = nightsOf(o);
-    return `<div class="flight">
+    return `<div class="flight${o.id === 0 ? " cheapest" : ""}${o.id === sel ? " sel" : ""}" data-id="${o.id}" tabindex="0" role="button"
+        aria-label="Show this flight in the top card">
       <div>
-        <div class="when">${esc(fmtDate(o.depart_date))}${o.return_date ? " → " + esc(fmtDate(o.return_date)) : ""}</div>
+        <div class="when">${esc(fmtDate(o.depart_date))}${o.return_date ? " → " + esc(fmtDate(o.return_date)) : ""}${o.id === 0 ? '<span class="tag">Cheapest</span>' : ""}</div>
         <div class="muted small">${n != null ? esc(n) + " nights · " : ""}${o.depart_time ? "leaves " + esc(o.depart_time) + " · " : ""}${esc(o.origin)} → ${esc(o.destination)} (${esc(place(o.destination))})</div>
       </div>
       <div>
@@ -380,7 +394,22 @@ function renderList() {
         ${o.direct ? `<div class="small"><a target="_blank" rel="noopener" href="${esc(o.direct.link)}">or direct on ${esc(o.direct.book_with)}, ${esc(money(o.direct.price))}</a></div>` : ""}
       </div></div>`;
   }).join("");
-  $("more").textContent = rows.length > shown.length ? `Showing the ${shown.length} best of ${rows.length} flights.` : "";
+  $("more").textContent = `${rows.length} flight${rows.length === 1 ? "" : "s"}. Tap one to see it in the top card.`;
+  $("list").querySelectorAll(".flight").forEach(el => {
+    const pick = (e) => {
+      if (e.target.closest("a")) return;           // booking links open as usual
+      selectFlight(+el.dataset.id);
+    };
+    el.addEventListener("click", pick);
+    el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(e); } });
+  });
+}
+
+function selectFlight(id) {
+  state.selected = id === 0 ? null : id;
+  renderHero();
+  $("list").querySelectorAll(".flight").forEach(x => x.classList.toggle("sel", +x.dataset.id === id));
+  $("heroCard").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function renderAbout() {
@@ -403,6 +432,7 @@ function hideTip() { tip.style.display = "none"; }
 $("stopsSeg").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
   state.stops = b.dataset.v; $("stopsSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); renderList();
 }));
+$("backBtn").addEventListener("click", e => { e.preventDefault(); selectFlight(0); });
 $("bagOnly").addEventListener("change", e => { state.bagOnly = e.target.checked; renderList(); });
 $("sortSel").addEventListener("change", e => { state.sort = e.target.value; renderList(); });
 
