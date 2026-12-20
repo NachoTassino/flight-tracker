@@ -29,3 +29,6 @@ results*.json
 Thumbs.db
 .vscode/
 .idea/
+
+# Daily scan logs
+logs/
