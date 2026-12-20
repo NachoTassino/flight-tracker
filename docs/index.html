@@ -157,7 +157,8 @@
     <div class="card">
       <h2>Flights</h2>
       <div class="tabs" id="tabs">
-        <button data-t="trips" class="on">Trips (out + back)</button>
+        <button data-t="trips" class="on">All trips</button>
+        <button data-t="rt" id="rtTab">Round-trip tickets</button>
         <button data-t="out">Outbound flights</button>
         <button data-t="back">Return flights</button>
       </div>
@@ -197,7 +198,7 @@ const place = (code) => PLACES[String(code || "").toUpperCase()] || code;
 const site = (src) => SITES[src] || src;
 
 let DATA = null, CUR = "USD", SPLIT = false, LO = 1, HI = 30;
-let TRIPS = [], OUTS = [], BACKS = [];
+let TRIPS = [], OUTS = [], BACKS = [], RTS = [];
 const state = { tab: "trips", stops: "", bagOnly: false, sort: "price", day: null, trip: null };
 
 const money = (v) => new Intl.NumberFormat("en-US", { style: "currency", currency: CUR, maximumFractionDigits: 0 }).format(v);
@@ -282,8 +283,9 @@ function buildTrips() {
   const okOuts = OUTS.filter(legOk), okBacks = BACKS.filter(legOk);
   if (!SPLIT) return okOuts.map(o => mkTrip(o, null)).sort((a, b) => a.total - b.total);
   const pool = cheapestByDate(okBacks);
-  return okOuts.map(o => { const b = bestBack(o, pool); return b ? mkTrip(o, b) : null; })
-    .filter(Boolean).sort((a, b) => a.total - b.total);
+  const pairs = okOuts.map(o => { const b = bestBack(o, pool); return b ? mkTrip(o, b) : null; }).filter(Boolean);
+  // Round-trip tickets compete with the one-way pairs: the cheapest of either comes first.
+  return pairs.concat(RTS.filter(legOk).map(o => mkTrip(o, null))).sort((a, b) => a.total - b.total);
 }
 
 function load(raw) {
@@ -295,6 +297,8 @@ function load(raw) {
   if (s.nights) { const [a, b] = String(s.nights).split("-").map(Number); LO = a || 1; HI = b || a || 30; }
   OUTS = (SPLIT ? flights.filter(o => o.direction === "out") : flights).sort((a, b) => a.price - b.price);
   BACKS = SPLIT ? flights.filter(o => o.direction === "back").sort((a, b) => a.price - b.price) : [];
+  RTS = SPLIT ? flights.filter(o => o.direction === "rt").sort((a, b) => a.price - b.price) : [];
+  $("rtTab").classList.toggle("hidden", !RTS.length);
   OUT_BY_DATE = cheapestByDate(OUTS); BACK_BY_DATE = cheapestByDate(BACKS);
   TRIPS = buildTrips();
   if (!DATA.calendar || !DATA.calendar.length) {
@@ -312,7 +316,7 @@ function load(raw) {
   const from = s.origin || OUTS[0]?.origin, to = s.destination || OUTS[0]?.destination;
   if (from && to) { $("title").textContent = `${place(from)} to ${place(to)}`; document.title = `Cheapest flights: ${place(from)} to ${place(to)}`; }
   const bits = [];
-  if (SPLIT) bits.push(`Two one-way flights, return ${LO}–${HI} days later`);
+  if (SPLIT) bits.push(`Round trips and two one-way flights, return ${LO}–${HI} days later`);
   else bits.push(s.one_way || (s.mode === "dates" && !s.return) ? "One way" : "Round trip");
   if (DATA.calendar.length) {
     const a = DATA.calendar[0].depart_date, b = DATA.calendar[DATA.calendar.length - 1].depart_date;
@@ -321,7 +325,7 @@ function load(raw) {
   bits.push(`${s.adults || 1} adult${(s.adults || 1) > 1 ? "s" : ""}`);
   if (DATA.generated_at) bits.push(`updated ${new Date(DATA.generated_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`);
   $("subtitle").textContent = bits.join(" · ");
-  $("calSub").textContent = SPLIT ? `Cheapest total (outbound + best return within ${HI} days) for each departure day. Tap a day to see its trips.`
+  $("calSub").textContent = SPLIT ? `Cheapest trip (round-trip ticket or outbound + best return within ${HI} days) for each departure day. Tap a day to see its trips.`
                                   : "Lowest round-trip price for each departure day. Tap a day to see its flights.";
   if (!TRIPS.length) $("heroCard").classList.add("hidden");
   renderHero(); renderCalendar(); renderList(); renderAbout();
@@ -357,7 +361,12 @@ function renderHero() {
   $("heroPer").textContent = t.back ? `total for both flights${(DATA.search?.adults || 1) > 1 ? ", all travelers" : ", per person"}`
                                     : (ret ? "round trip per person" : "one way per person");
   $("heroLegs").innerHTML = t.back ? legBlock(t.out, "Outbound") + legBlock(t.back, "Return") : legBlock(t.out, ret ? "Round trip" : "Outbound");
-  $("heroNote").textContent = t.back ? "Two separate tickets: book each one on its own site. The total does not include checked bags or seat fees." : "";
+  let note = t.back ? "Two separate tickets: book each one on its own site. The total does not include checked bags or seat fees." : "";
+  if (SPLIT && isCheapest) {
+    const other = TRIPS.find(x => !!x.back !== !!t.back);
+    if (other) note += ` ${note ? " " : ""}Cheaper than the best ${other.back ? "two one-way tickets" : "round-trip ticket"} (${money(other.total)}).`;
+  }
+  $("heroNote").textContent = note.trim();
 }
 
 function renderCalendar() {
@@ -423,8 +432,8 @@ function renderList() {
   const cheapest = TRIPS[0];
   const sel = state.trip || cheapest;
   let html = "";
-  if (state.tab === "trips" || !SPLIT) {
-    ROWS = sortRows(TRIPS.filter(t => !state.day || t.out.depart_date === state.day), t => t.total, t => t.out.depart_date + (t.out.depart_time || ""), flightDur)
+  if (state.tab === "trips" || state.tab === "rt" || !SPLIT) {
+    ROWS = sortRows(TRIPS.filter(t => (!state.day || t.out.depart_date === state.day) && (state.tab !== "rt" || !t.back)), t => t.total, t => t.out.depart_date + (t.out.depart_time || ""), flightDur)
       .map(t => ({ trip: t }));
     html = ROWS.map((r, i) => {
       const t = r.trip, isC = t === cheapest, isS = sel && t.out === sel.out && t.back === sel.back;
@@ -434,7 +443,7 @@ function renderList() {
         <div class="pr"><div class="amt">${esc(money(t.total))}</div>${isC ? '<span class="tag">Cheapest</span>' : ""}
           <div class="muted small">${t.back ? esc(daysBetween(t.out.depart_date, t.back.depart_date)) + " days" : ""}</div></div></div>`;
     }).join("");
-    $("more").textContent = `${ROWS.length} ${SPLIT ? "trips" : "flights"}. Tap one to see it in the top card.`;
+    $("more").textContent = `${ROWS.length} ${state.tab === "rt" ? "round-trip tickets" : SPLIT ? "trips" : "flights"}. Tap one to see it in the top card.`;
   } else {
     const isOut = state.tab === "out";
     const list = (isOut ? OUTS : BACKS).filter(legOk).filter(o => !state.day || o.depart_date === state.day);
@@ -466,7 +475,7 @@ function selectTrip(t) {
 
 function renderAbout() {
   const sites = {};
-  for (const o of OUTS.concat(BACKS)) for (const s of (o.allSites || [site(o.source)])) sites[s] = (sites[s] || 0) + 1;
+  for (const o of OUTS.concat(BACKS, RTS)) for (const s of (o.allSites || [site(o.source)])) sites[s] = (sites[s] || 0) + 1;
   const list = Object.entries(sites).map(([s, n]) => `<li>${esc(s)}: ${n} flight${n > 1 ? "s" : ""}</li>`).join("");
   $("aboutBody").innerHTML = `<p>Prices are in ${esc(CUR)} as found when the scan ran, and change quickly. Always check the final price
     and the baggage rules on the booking site before paying.${SPLIT ? ` Trips are two separate one-way tickets: each outbound flight is paired

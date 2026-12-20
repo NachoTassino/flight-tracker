@@ -82,6 +82,10 @@ every departure day in about the next 10 months, and Japan to Buenos Aires for e
 30 days later**, and shows the cheapest pairs with both links and the total. The total doesn't
 include bags. The two tickets are separate, and the return may leave from another Japanese airport.
 
+It also searches **round-trip tickets**, because on many routes they cost less than two one-ways.
+It searches every departure day with a stay in the middle of `--nights`, and the exact dates of the
+10 best one-way pairs. The page puts whichever is cheapest on top. `--no-round-trips` skips them.
+
 ```powershell
 python -m flightscan --to JAPAN --site                 # pair returns 1-30 days later (default)
 python -m flightscan --to JAPAN --nights 10-30 --site  # stay at least 10 days
@@ -93,7 +97,7 @@ call, Ignav 31, Aviasales one month), and only the cheapest `--recheck` pairs (d
 searched live. Without keys it searches Google Flights for every day in both directions, about
 1,900 searches; `--step 2` halves that. `--max-calls` (default 60) caps calendar calls per source.
 
-### Round trips instead
+### Round trips only
 
 ```powershell
 python -m flightscan --to JAPAN --round-trip --nights 14-21

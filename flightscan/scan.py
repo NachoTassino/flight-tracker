@@ -271,6 +271,7 @@ def build_report(args, names: list[str], offers: list[Offer], errors: dict[str, 
     best = flights[0] if flights else None
     mode = mode_of(args)
     best_trip = None
+    best_round_trip = None
     cal = price_calendar(list(calendar or []) + flights)
     if mode == "split":
         lo, hi = parse_nights(args.nights)
@@ -283,6 +284,16 @@ def build_report(args, names: list[str], offers: list[Offer], errors: dict[str, 
         c_outs = [o for o in (calendar or []) if o.direction == "out"] + outs
         c_backs = [o for o in (calendar or []) if o.direction == "back"] + backs
         cal = trip_calendar(pair_trips(c_outs, c_backs, lo, hi))
+        rts = [o for o in flights if o.direction == "rt"]
+        if rts:
+            best_rt = min(rts, key=lambda o: o.price)
+            best_round_trip = best_rt.to_dict()
+        # Calendar: per departure day, the cheaper of the best pair and the best round trip.
+        merged = {c["depart_date"]: c for c in cal}
+        for c in price_calendar([o for o in (calendar or []) if o.direction == "rt"] + rts):
+            if c["depart_date"] not in merged or c["price"] < merged[c["depart_date"]]["price"]:
+                merged[c["depart_date"]] = {**c, "type": "round_trip"}
+        cal = [merged[d] for d in sorted(merged)]
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "sample": False,
@@ -304,6 +315,7 @@ def build_report(args, names: list[str], offers: list[Offer], errors: dict[str, 
         },
         "best": best.to_dict() if best else None,
         "best_trip": best_trip,
+        "best_round_trip": best_round_trip,
         "confirmed_by": [c.to_dict() for c in confirm(best, flights)] if best else [],
         "calendar": cal,
         "offers": [o.to_dict() for o in flights],
@@ -361,7 +373,9 @@ def main(argv=None):
     p.add_argument("--to", dest="destination", default="JAPAN", help="destination code(s) or alias, e.g. JAPAN, TYO, NRT,KIX")
     g = p.add_argument_group("any date (default when --depart is not given)")
     g.add_argument("--round-trip", action="store_true",
-                   help="search round-trip tickets instead of two one-way flights")
+                   help="search only round-trip tickets (default: one-way pairs and round trips)")
+    g.add_argument("--no-round-trips", action="store_true",
+                   help="search only one-way pairs, skip round-trip tickets")
     g.add_argument("--earliest", help="first departure date to consider, YYYY-MM-DD (default: a week from today)")
     g.add_argument("--latest", help="last departure date to consider, YYYY-MM-DD (default: about 11 months ahead)")
     g.add_argument("--nights", default=None,
@@ -414,7 +428,13 @@ def main(argv=None):
             p.error("no dates to search (all in the past?)")
     elif mode == "split":
         calendar, reqs = split_sweep(args, sources, errors)
-        print(f"\nSearching {len(reqs)} one-way flights live...")
+        if not args.no_round_trips:
+            # Round-trip tickets are often cheaper than two one-ways, so search them too.
+            rt_cal, top = sweep(args, sources, errors)
+            calendar += rt_cal
+            reqs += [make_req(args, o, d, date.fromisoformat(dep), date.fromisoformat(ret))
+                     for o, d, dep, ret in top if ret]
+        print(f"\nSearching {len(reqs)} flights live...")
     else:
         calendar, top = sweep(args, sources, errors)
         reqs = [make_req(args, o, d, date.fromisoformat(dep), date.fromisoformat(ret) if ret else None)
@@ -427,12 +447,28 @@ def main(argv=None):
                 print(f"  {dep}{' / ' + ret if ret else ''}  {o}-{d}  from {price:,.0f} {args.currency.upper()}")
         print("\nChecking those dates live for flight details, bags and booking links...")
     offers = run(reqs, sources, errors, workers=args.workers)
+    if mode == "split" and not args.no_round_trips:
+        # Also price the best one-way pairs' exact dates as a single round-trip ticket.
+        lo, hi = parse_nights(args.nights)
+        home = set(expand(args.origin))
+        ow = [o for o in offers if not o.return_date]
+        pairs = pair_trips([o for o in ow if o.origin in home], [o for o in ow if o.origin not in home], lo, hi)
+        seen = {(r.origin, r.destination, r.depart, r.return_date) for r in reqs}
+        extra = []
+        for o, b, _ in pairs[:10]:
+            r = make_req(args, o.origin, o.destination, date.fromisoformat(o.depart_date), date.fromisoformat(b.depart_date))
+            if (r.origin, r.destination, r.depart, r.return_date) not in seen:
+                seen.add((r.origin, r.destination, r.depart, r.return_date))
+                extra.append(r)
+        if extra:
+            print(f"Checking the best pairs' dates as round-trip tickets ({len(extra)} searches)...")
+            offers += run(extra, sources, errors, workers=args.workers)
     offers = dedupe(offers)
     offers = [o for o in offers if o.kind == "flight"]
     if mode == "split":
         home = set(expand(args.origin))
         for o in offers + calendar:
-            o.direction = "out" if o.origin in home else "back"
+            o.direction = "rt" if o.return_date else ("out" if o.origin in home else "back")
     for s in sources:
         s.add_booking_links(offers, args.book_links)
 
@@ -464,9 +500,16 @@ def main(argv=None):
         for i, (o, b, total) in enumerate(trips[:args.top], 1):
             print(f"{i:>3} {total:>9,.0f} {cur}  out {o.depart_date} {o.origin}-{o.destination} {o.price:,.0f} "
                   f"{o.airline_label[:25]:25}  back {b.depart_date} {b.origin}-{b.destination} {b.price:,.0f} {b.airline_label[:25]}")
+        rts = [o for o in offers if o.direction == "rt"]
+        if rts:
+            print("\nCheapest round-trip tickets:\n")
+            print_table(rts, min(args.top, 5))
+            if not trips or rts[0].price < trips[0][2]:
+                print(f"\nCheapest overall: round trip {rts[0].price:,.0f} {cur}, {rts[0].depart_date} / {rts[0].return_date}, "
+                      f"{rts[0].airline_label}  {rts[0].link or ''}")
         if trips:
             o, b, total = trips[0]
-            print(f"\nBest trip: {total:,.0f} {cur} (bags not included)")
+            print(f"\nBest one-way pair: {total:,.0f} {cur} (bags not included)")
             print(f"  Out:  {o.depart_date} {o.origin}-{o.destination} {o.price:,.0f} {o.airline_label}  {o.link or ''}")
             print(f"  Back: {b.depart_date} {b.origin}-{b.destination} {b.price:,.0f} {b.airline_label}  {b.link or ''}")
         else:
