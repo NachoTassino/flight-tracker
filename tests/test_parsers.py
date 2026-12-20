@@ -151,7 +151,7 @@ def test_anytime_sweep_then_recheck(monkeypatch, tmp_path):
     monkeypatch.setitem(scan.ALL_SOURCES, "ignav", FakeCal)
     out = tmp_path / "r.json"
     rc = scan.main(["--to", "NRT", "--sources", "ignav", "--earliest", "2027-03-01", "--latest", "2027-04-15",
-                    "--nights", "14-21", "--recheck", "2", "--json", str(out)])
+                    "--round-trip", "--nights", "14-21", "--recheck", "2", "--json", str(out)])
     assert rc == 0
     assert searched and all(d.isoformat().startswith("2027-03-01") or d.isoformat().startswith("2027-04-01")
                             for d, _ in searched)
@@ -165,3 +165,54 @@ def test_google_hhmm_handles_short_times():
     assert hhmm((7, 5)) == "07:05"
     assert hhmm((7,)) == "07:00"
     assert hhmm(None) is None
+
+
+def test_pair_trips_cheapest_return_within_30_days():
+    from flightscan.split import pair_trips
+    o1 = Offer("g", 500, "USD", "EZE", "NRT", "2027-03-15", direction="out")
+    o2 = Offer("g", 450, "USD", "EZE", "NRT", "2027-06-01", direction="out")
+    b1 = Offer("g", 700, "USD", "NRT", "EZE", "2027-04-12", direction="back")   # 28 days after o1
+    b2 = Offer("g", 300, "USD", "KIX", "EZE", "2027-04-20", direction="back")   # 36 days: too late for o1
+    b3 = Offer("g", 900, "USD", "HND", "EZE", "2027-06-10", direction="back")
+    trips = pair_trips([o1, o2], [b1, b2, b3], 1, 30)
+    assert [(t[0].depart_date, t[1].depart_date, t[2]) for t in trips] == [
+        ("2027-03-15", "2027-04-12", 1200), ("2027-06-01", "2027-06-10", 1350)]
+
+
+def test_split_default_searches_both_ways(monkeypatch, tmp_path):
+    """Default: one-way calendars both ways, recheck the best pairs live, report the best trip."""
+    import json
+    from datetime import timedelta
+    from flightscan import scan
+    from flightscan.sources.base import Source
+
+    searched = []
+
+    class FakeCal(Source):
+        name = "ignav"
+        calendar_days = 31
+
+        def calendar(self, o, d, a, b, stay, base):
+            assert stay is None
+            base_price = 500 if o == "EZE" else 700
+            return [Offer(self.name, base_price + i, "USD", o, d, (a + timedelta(i)).isoformat(), kind="calendar")
+                    for i in range((b - a).days + 1)]
+
+        def search(self, req):
+            searched.append((req.origin, req.depart, req.return_date))
+            return [Offer(self.name, 480 if req.origin == "EZE" else 690, "USD", req.origin, req.destination,
+                          req.depart.isoformat(), None, ["Ethiopian"], 1, link="https://example.com/x")]
+
+    monkeypatch.setitem(scan.ALL_SOURCES, "ignav", FakeCal)
+    out = tmp_path / "r.json"
+    rc = scan.main(["--to", "NRT", "--sources", "ignav", "--earliest", "2027-03-01", "--latest", "2027-03-20",
+                    "--json", str(out)])
+    assert rc == 0
+    assert all(r is None for _, _, r in searched)                     # one-way searches only
+    assert {o for o, _, _ in searched} == {"EZE", "NRT"}              # both directions
+    rep = json.loads(out.read_text())
+    assert rep["search"]["mode"] == "split" and rep["search"]["nights"] == "1-30"
+    t = rep["best_trip"]
+    assert t["out"]["direction"] == "out" and t["back"]["direction"] == "back" and t["total"] == 480 + 690
+    assert t["back"]["depart_date"] > t["out"]["depart_date"]
+    assert rep["calendar"][0]["price"] <= 1200

@@ -1,8 +1,11 @@
 """Scan several flight-price sources and find the cheapest flights.
 
-Any date (default): sweeps every departure date in the next ~11 months with price calendars,
-then rechecks the cheapest dates live on every source for flight details, bags and booking links.
-    python -m flightscan --from EZE --to JAPAN --nights 14-21
+Default: one-way flights both ways (EZE -> Japan and Japan -> EZE) on every departure day for
+about 10 months, then each outbound is paired with the cheapest return 1-30 days later.
+    python -m flightscan --from EZE --to JAPAN
+
+Round trips instead, any date, 14-21 nights:
+    python -m flightscan --from EZE --to JAPAN --round-trip --nights 14-21
 
 Fixed dates:
     python -m flightscan --from EZE --to JAPAN --depart 2027-03-10 --return 2027-03-31 --flex 3
@@ -19,6 +22,7 @@ from pathlib import Path
 
 from .models import Offer, SearchRequest, SourceUnavailable
 from .sources import ALL_SOURCES
+from .split import pair_trips, trip_calendar
 
 # Shortcuts for a whole country/city. Assumption: main international airports only.
 ALIASES = {
@@ -115,9 +119,8 @@ def run(reqs: list[SearchRequest], sources, errors: dict, workers: int = 6, log=
 
 def sweep(args, sources, errors: dict, log=print) -> tuple[list[Offer], list[tuple]]:
     """Price every departure date in the window. Returns (calendar offers, date pairs to recheck)."""
-    start = date.fromisoformat(args.earliest) if args.earliest else date.today() + timedelta(days=7)
-    end = date.fromisoformat(args.latest) if args.latest else date.today() + timedelta(days=329)
     lo, hi = parse_nights(args.nights)
+    start, end = window(args, lo, hi, False)
     one_way = args.one_way
     pairs = [(o, d) for o in expand(args.origin) for d in expand(args.destination)]
     cal_sources = [s for s in sources if s.calendar_days]
@@ -170,6 +173,55 @@ def sweep(args, sources, errors: dict, log=print) -> tuple[list[Offer], list[tup
     return found, top
 
 
+def window(args, lo: int, hi: int, split: bool) -> tuple[date, date]:
+    start = date.fromisoformat(args.earliest) if args.earliest else date.today() + timedelta(days=7)
+    # Calendars price up to ~329 days ahead; in split mode returns go up to `hi` days later.
+    end = date.fromisoformat(args.latest) if args.latest else date.today() + timedelta(days=329 - (hi if split else 0))
+    return start, end
+
+
+def split_sweep(args, sources, errors: dict, log=print) -> tuple[list[Offer], list[SearchRequest]]:
+    """One-way both ways. Returns (calendar prices, one-way searches to run live)."""
+    lo, hi = parse_nights(args.nights)
+    start, end = window(args, lo, hi, True)
+    bstart, bend = start + timedelta(days=lo), end + timedelta(days=hi)
+    origins, dests = expand(args.origin), expand(args.destination)
+    legs = [(o, d, start, end) for o in origins for d in dests] + [(d, o, bstart, bend) for o in origins for d in dests]
+    log(f"Searching one-way flights: out {start} to {end}, back {bstart} to {bend}; "
+        f"pairing each outbound with the cheapest return {lo}-{hi} days later.")
+
+    jobs = []
+    for s in [s for s in sources if s.calendar_days]:
+        mine = [(s, f"{a}-{b} {x}..{y}", (lambda s=s, a=a, b=b, x=x, y=y: s.calendar(a, b, x, y, None, make_req(args, a, b, x, None))))
+                for a, b, st, en in legs for x, y in s.calendar_chunks(st, en)]
+        if len(mine) > args.max_calls:
+            log(f"  ! {s.name}: {len(mine)} calls needed, capped at --max-calls {args.max_calls}.")
+            mine = mine[:args.max_calls]
+        log(f"  {s.name}: {len(mine)} calendar calls")
+        jobs += mine
+    found = run_jobs(jobs, args.workers, errors, log) if jobs else []
+    outs = [o for o in found if o.origin in origins]
+    backs = [o for o in found if o.origin not in origins]
+
+    if outs and backs:
+        reqs: dict[tuple, SearchRequest] = {}
+        for o, b, _ in pair_trips(outs, backs, lo, hi)[:args.recheck]:
+            for f in (o, b):
+                k = (f.origin, f.destination, f.depart_date)
+                reqs[k] = make_req(args, f.origin, f.destination, date.fromisoformat(f.depart_date), None)
+        return found, list(reqs.values())
+
+    step = max(1, args.step)
+    log(f"No calendar source returned prices; searching every {'day' if step == 1 else f'{step} days'} in both directions instead.")
+    reqs = []
+    for a, b, st, en in legs:
+        d = st
+        while d <= en:
+            reqs.append(make_req(args, a, b, d, None))
+            d += timedelta(days=step)
+    return [], reqs
+
+
 def dedupe(offers: list[Offer]) -> list[Offer]:
     """Keep the cheapest copy of the same itinerary within one source."""
     best: dict[tuple, Offer] = {}
@@ -206,17 +258,37 @@ def price_calendar(offers: list[Offer]) -> list[dict]:
             for d, o in sorted(best.items())]
 
 
+def mode_of(args) -> str:
+    if getattr(args, "depart", None):
+        return "dates"
+    return "anytime" if getattr(args, "round_trip", False) or getattr(args, "one_way", False) else "split"
+
+
 def build_report(args, names: list[str], offers: list[Offer], errors: dict[str, list[str]],
                  calendar: list[Offer] | None = None) -> dict:
     """Everything the website needs: the search, per-source status, a price calendar and all flights."""
     flights = [o for o in offers if o.kind == "flight"]
     best = flights[0] if flights else None
+    mode = mode_of(args)
+    best_trip = None
+    cal = price_calendar(list(calendar or []) + flights)
+    if mode == "split":
+        lo, hi = parse_nights(args.nights)
+        outs = [o for o in flights if o.direction == "out"]
+        backs = [o for o in flights if o.direction == "back"]
+        trips = pair_trips(outs, backs, lo, hi)
+        if trips:
+            o, b, total = trips[0]
+            best_trip = {"out": o.to_dict(), "back": b.to_dict(), "total": total}
+        c_outs = [o for o in (calendar or []) if o.direction == "out"] + outs
+        c_backs = [o for o in (calendar or []) if o.direction == "back"] + backs
+        cal = trip_calendar(pair_trips(c_outs, c_backs, lo, hi))
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "sample": False,
         "search": {
             "origin": args.origin.upper(), "destination": args.destination.upper(),
-            "mode": "dates" if getattr(args, "depart", None) else "anytime",
+            "mode": mode,
             "depart": getattr(args, "depart", None), "return": getattr(args, "return_date", None),
             "flex": getattr(args, "flex", 0),
             "earliest": getattr(args, "earliest", None), "latest": getattr(args, "latest", None),
@@ -231,8 +303,9 @@ def build_report(args, names: list[str], offers: list[Offer], errors: dict[str, 
             for n in names
         },
         "best": best.to_dict() if best else None,
+        "best_trip": best_trip,
         "confirmed_by": [c.to_dict() for c in confirm(best, flights)] if best else [],
-        "calendar": price_calendar(list(calendar or []) + flights),
+        "calendar": cal,
         "offers": [o.to_dict() for o in flights],
     }
 
@@ -265,17 +338,36 @@ def print_table(offers: list[Offer], top: int):
               f"{o.airline_label[:40]}{'  (cached)' if o.note == 'cached' else ''}")
 
 
+def print_best(offers: list[Offer]):
+    best = offers[0]
+    conf = confirm(best, offers)
+    print(f"\nBest: {best.price:,.0f} {best.currency} on {SITE.get(best.source, best.source)}, "
+          f"{best.origin}-{best.destination} {best.depart_date}"
+          f"{' / ' + best.return_date if best.return_date else ''}, {best.airline_label}")
+    if conf:
+        print("  Also seen on: " + ", ".join(f"{SITE.get(c.source, c.source)} ({c.price:,.0f})" for c in conf))
+    else:
+        print("  Not seen on another site within 5% for the same dates.")
+    if best.note == "cached":
+        print("  Note: this is a cached Aviasales price; check the link for the live fare.")
+    if best.link:
+        print(f"  Book: {best.link}")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="flightscan", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--from", dest="origin", default="EZE", help="origin IATA code(s) or alias, comma separated (default EZE)")
     p.add_argument("--to", dest="destination", default="JAPAN", help="destination code(s) or alias, e.g. JAPAN, TYO, NRT,KIX")
     g = p.add_argument_group("any date (default when --depart is not given)")
+    g.add_argument("--round-trip", action="store_true",
+                   help="search round-trip tickets instead of two one-way flights")
     g.add_argument("--earliest", help="first departure date to consider, YYYY-MM-DD (default: a week from today)")
     g.add_argument("--latest", help="last departure date to consider, YYYY-MM-DD (default: about 11 months ahead)")
-    g.add_argument("--nights", default="14-21", help="trip length range in nights, e.g. 14-21 (default) or 21")
-    g.add_argument("--one-way", action="store_true", help="one-way trips instead of round trips")
-    g.add_argument("--recheck", type=int, default=5, help="how many of the cheapest date pairs to recheck live (default 5)")
+    g.add_argument("--nights", default=None,
+                   help="trip length in nights, e.g. 1-30 (default for one-way pairs) or 14-21 (default with --round-trip)")
+    g.add_argument("--one-way", action="store_true", help="only outbound one-way flights, no return")
+    g.add_argument("--recheck", type=int, default=8, help="how many of the cheapest trips to recheck live (default 8)")
     g.add_argument("--max-calls", type=int, default=60, help="max calendar calls per source (default 60)")
     g.add_argument("--step", type=int, default=1,
                    help="without calendar sources (no API keys): search one departure every N days (default 1 = every day)")
@@ -297,6 +389,8 @@ def main(argv=None):
                    help="also save results to docs/data/latest.json for the website (commit and push to publish)")
     args = p.parse_args(argv)
 
+    if args.nights is None:
+        args.nights = "14-21" if (args.round_trip or args.depart) else "1-30"
     names = [s.strip() for s in args.sources.split(",") if s.strip()]
     bad = [n for n in names if n not in ALL_SOURCES]
     if bad:
@@ -313,10 +407,14 @@ def main(argv=None):
     errors: dict[str, list[str]] = {}
     calendar: list[Offer] = []
 
+    mode = mode_of(args)
     if args.depart:
         reqs = build_requests(args)
         if not reqs:
             p.error("no dates to search (all in the past?)")
+    elif mode == "split":
+        calendar, reqs = split_sweep(args, sources, errors)
+        print(f"\nSearching {len(reqs)} one-way flights live...")
     else:
         calendar, top = sweep(args, sources, errors)
         reqs = [make_req(args, o, d, date.fromisoformat(dep), date.fromisoformat(ret) if ret else None)
@@ -331,6 +429,10 @@ def main(argv=None):
     offers = run(reqs, sources, errors, workers=args.workers)
     offers = dedupe(offers)
     offers = [o for o in offers if o.kind == "flight"]
+    if mode == "split":
+        home = set(expand(args.origin))
+        for o in offers + calendar:
+            o.direction = "out" if o.origin in home else "back"
     for s in sources:
         s.add_booking_links(offers, args.book_links)
 
@@ -355,23 +457,26 @@ def main(argv=None):
         print("No flights found.")
         return 1
 
-    trip = "one way" if (args.one_way if not args.depart else not args.return_date) else "round trip"
-    print(f"\nCheapest {trip} flights, {args.adults} adult(s), {args.cabin}:\n")
-    print_table(offers, args.top)
+    if mode == "split":
+        lo, hi = parse_nights(args.nights)
+        trips = pair_trips([o for o in offers if o.direction == "out"], [o for o in offers if o.direction == "back"], lo, hi)
+        print(f"\nCheapest trips (two one-way flights, return {lo}-{hi} days later), {args.adults} adult(s):\n")
+        for i, (o, b, total) in enumerate(trips[:args.top], 1):
+            print(f"{i:>3} {total:>9,.0f} {cur}  out {o.depart_date} {o.origin}-{o.destination} {o.price:,.0f} "
+                  f"{o.airline_label[:25]:25}  back {b.depart_date} {b.origin}-{b.destination} {b.price:,.0f} {b.airline_label[:25]}")
+        if trips:
+            o, b, total = trips[0]
+            print(f"\nBest trip: {total:,.0f} {cur} (bags not included)")
+            print(f"  Out:  {o.depart_date} {o.origin}-{o.destination} {o.price:,.0f} {o.airline_label}  {o.link or ''}")
+            print(f"  Back: {b.depart_date} {b.origin}-{b.destination} {b.price:,.0f} {b.airline_label}  {b.link or ''}")
+        else:
+            print("No outbound and return pair found within the trip length.")
 
-    best = offers[0]
-    conf = confirm(best, offers)
-    print(f"\nBest: {best.price:,.0f} {best.currency} on {SITE.get(best.source, best.source)}, "
-          f"{best.origin}-{best.destination} {best.depart_date}"
-          f"{' / ' + best.return_date if best.return_date else ''}, {best.airline_label}")
-    if conf:
-        print("  Also seen on: " + ", ".join(f"{SITE.get(c.source, c.source)} ({c.price:,.0f})" for c in conf))
-    else:
-        print("  Not seen on another site within 5% for the same dates.")
-    if best.note == "cached":
-        print("  Note: this is a cached Aviasales price; check the link for the live fare.")
-    if best.link:
-        print(f"  Book: {best.link}")
+    trip = "one way" if (args.one_way if not args.depart else not args.return_date) else "round trip"
+    if mode != "split":
+        print(f"\nCheapest {trip} flights, {args.adults} adult(s), {args.cabin}:\n")
+        print_table(offers, args.top)
+        print_best(offers)
 
     if args.csv:
         with open(args.csv, "w", newline="", encoding="utf-8") as fh:
