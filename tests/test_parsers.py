@@ -222,3 +222,55 @@ def test_split_default_searches_both_ways(monkeypatch, tmp_path):
     assert t["back"]["depart_date"] > t["out"]["depart_date"]
     assert rep["best_round_trip"]["price"] == 1000 and rep["best_round_trip"]["direction"] == "rt"
     assert min(c["price"] for c in rep["calendar"]) == 1000
+
+
+def test_cheapest_combos_anchor_on_cheapest_single_flights():
+    from flightscan.split import cheapest_combos
+    o_cheap = Offer("g", 900, "USD", "EZE", "NRT", "2027-02-06", direction="out")
+    o_other = Offer("g", 1000, "USD", "EZE", "HND", "2027-04-20", direction="out")   # 15 days before b_cheap
+    o_far = Offer("g", 950, "USD", "EZE", "NRT", "2027-01-01", direction="out")      # 125 days before: outside
+    b_in = Offer("g", 800, "USD", "NRT", "EZE", "2027-03-05", direction="back")       # 27 days after o_cheap
+    b_late = Offer("g", 500, "USD", "NRT", "EZE", "2027-03-09", direction="back")     # 31 days: outside
+    b_cheap = Offer("g", 400, "USD", "KIX", "EZE", "2027-05-05", direction="back")
+    c = cheapest_combos([o_cheap, o_other, o_far], [b_in, b_late, b_cheap], 1, 30)
+    a, b = c["out_first"], c["back_first"]
+    assert (a["out"], a["back"], a["total"], a["stay_days"]) == (o_cheap, b_in, 1700, 27)
+    assert (b["out"], b["back"], b["total"], b["stay_days"]) == (o_other, b_cheap, 1400, 15)
+    assert c["best"] == "back_first"
+
+
+def test_cheapest_combos_ties_and_missing_counterpart():
+    from flightscan.split import cheapest_combos
+    o1 = Offer("g", 900, "USD", "EZE", "NRT", "2027-02-06", direction="out")   # nothing comes back after it
+    o2 = Offer("g", 900, "USD", "EZE", "NRT", "2027-06-01", direction="out")
+    b = Offer("g", 700, "USD", "NRT", "EZE", "2027-06-04", direction="back")
+    c = cheapest_combos([o1, o2], [b], 1, 30)
+    assert c["out_first"]["out"] is o2 and c["out_first"]["stay_days"] == 3   # tie broken by cheaper total
+    c = cheapest_combos([o1], [b], 1, 30)
+    assert c["out_first"]["back"] is None and c["out_first"]["total"] is None
+    assert c["back_first"]["out"] is None and c["best"] is None
+
+
+def test_complete_windows_searches_every_missing_day(monkeypatch):
+    from types import SimpleNamespace
+    from flightscan import scan
+    from flightscan.sources.base import Source
+
+    seen = []
+
+    class Fake(Source):
+        name = "google_flights"
+
+        def search(self, req):
+            seen.append((req.origin, req.destination, req.depart.isoformat()))
+            return []
+
+    args = SimpleNamespace(origin="EZE", destination="NRT,HND", nights="1-3", currency="USD", workers=2,
+                           adults=1, cabin="economy", max_stops=None)
+    out = Offer("g", 900, "USD", "EZE", "NRT", "2027-02-06", direction="out")
+    back = Offer("g", 700, "USD", "NRT", "EZE", "2027-03-10", direction="back")
+    searched = {("NRT", "EZE", "2027-02-07")}
+    scan.complete_windows(args, [out, back], searched, [Fake()], {}, log=lambda *a: None)
+    want_back = {(a, "EZE", d) for a in ("NRT", "HND") for d in ("2027-02-07", "2027-02-08", "2027-02-09")}
+    want_out = {("EZE", a, d) for a in ("NRT", "HND") for d in ("2027-03-09", "2027-03-08", "2027-03-07")}
+    assert set(seen) == (want_back - {("NRT", "EZE", "2027-02-07")}) | want_out

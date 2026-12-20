@@ -16,13 +16,14 @@ import argparse
 import csv
 import json
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .models import Offer, SearchRequest, SourceUnavailable
 from .sources import ALL_SOURCES
-from .split import pair_trips, trip_calendar
+from .split import cheapest_combos, combos_to_dict, missing_window_days, pair_trips, trip_calendar
 
 # Shortcuts for a whole country/city. Assumption: main international airports only.
 ALIASES = {
@@ -96,25 +97,85 @@ def load_sources(names: list[str], log=print):
     return sources
 
 
-def run_jobs(jobs, workers: int, errors: dict, log=print) -> list[Offer]:
-    """jobs: list of (source, label, callable). One failing call never stops the scan."""
+def run_jobs(jobs, workers: int, errors: dict, log=print, failed: list | None = None) -> list[Offer]:
+    """jobs: list of (source, label, callable). One failing call never stops the scan.
+    Failed jobs are appended to `failed` when given, so they can be retried."""
     offers: list[Offer] = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futs = {pool.submit(fn): (s, label) for s, label, fn in jobs}
+        futs, fn_of = {}, {}
+        for s, label, fn in jobs:
+            f = pool.submit(fn)
+            futs[f], fn_of[f] = (s, label), fn
         for f in as_completed(futs):
             s, label = futs[f]
             try:
                 offers += f.result()
             except Exception as e:
                 errors.setdefault(s.name, []).append(f"{label}: {str(e)[:160]}")
+                if failed is not None:
+                    failed.append(futs[f] + (fn_of[f],))
     return offers
 
 
-def run(reqs: list[SearchRequest], sources, errors: dict, workers: int = 6, log=print) -> list[Offer]:
+def run(reqs: list[SearchRequest], sources, errors: dict, workers: int = 6, log=print,
+        retries: int = 1, retry_wait: float = 20) -> list[Offer]:
     jobs = [(s, f"{r.origin}-{r.destination} {r.depart}", (lambda s=s, r=r: s.search(r)))
             for s in sources for r in reqs]
     log(f"Running {len(jobs)} searches: {len(sources)} sources x {len(reqs)} route/date combos...")
-    return run_jobs(jobs, workers, errors, log)
+    failed: list = []
+    offers = run_jobs(jobs, workers, errors, log, failed)
+    for _ in range(retries):
+        if not failed:
+            break
+        # Google often refuses a burst of requests; a slower second try fills most of those gaps.
+        log(f"  retrying {len(failed)} failed searches (slower)...")
+        time.sleep(retry_wait)
+        again, failed = failed, []
+        for s, label, _fn in again:  # forget the first error; a second failure is recorded again
+            errs = errors.get(s.name, [])
+            for i, e in enumerate(errs):
+                if e.startswith(label + ":"):
+                    del errs[i]
+                    break
+            if not errs:
+                errors.pop(s.name, None)
+        offers += run_jobs(again, max(1, workers // 2), errors, log, failed)
+    return offers
+
+
+def complete_windows(args, offers: list[Offer], searched: set[tuple[str, str, str]], sources, errors: dict,
+                     log=print, rounds: int = 3, max_anchors: int = 3) -> list[Offer]:
+    """Make sure the cheapest outbound and the cheapest return have every day of their window searched.
+
+    The pairing is only as good as the data: a return day that failed or was skipped could hide the
+    real cheapest counterpart. So for the cheapest one-way flight in each direction, search every
+    airport on every day lo..hi days after (outbound) or before (return) that has no search yet.
+    Repeats while new searches turn up a new cheapest flight.
+    """
+    lo, hi = parse_nights(args.nights)
+    home = set(expand(args.origin))
+    origins, dests = expand(args.origin), expand(args.destination)
+    out_routes = [(o, d) for o in origins for d in dests]
+    back_routes = [(d, o) for o, d in out_routes]
+    added: list[Offer] = []
+    for _ in range(rounds):
+        ow = [o for o in offers + added if not o.return_date and o.currency == args.currency.upper()]
+        outs = [o for o in ow if o.origin in home]
+        backs = [o for o in ow if o.origin not in home]
+        todo: dict[tuple, SearchRequest] = {}
+        for pool, routes, sign in ((outs, back_routes, +1), (backs, out_routes, -1)):
+            if not pool:
+                continue
+            low = min(o.price for o in pool)
+            for anchor in [o for o in pool if o.price == low][:max_anchors]:
+                for a, b, day in missing_window_days(anchor, searched, routes, lo, hi, sign):
+                    todo[(a, b, day.isoformat())] = make_req(args, a, b, day, None)
+        if not todo:
+            break
+        log(f"Filling the 30-day windows of the cheapest flights: {len(todo)} more searches...")
+        searched |= set(todo)
+        added += run(list(todo.values()), sources, errors, workers=args.workers, log=log)
+    return added
 
 
 def sweep(args, sources, errors: dict, log=print) -> tuple[list[Offer], list[tuple]]:
@@ -272,12 +333,14 @@ def build_report(args, names: list[str], offers: list[Offer], errors: dict[str, 
     mode = mode_of(args)
     best_trip = None
     best_round_trip = None
+    combos = None
     cal = price_calendar(list(calendar or []) + flights)
     if mode == "split":
         lo, hi = parse_nights(args.nights)
         outs = [o for o in flights if o.direction == "out"]
         backs = [o for o in flights if o.direction == "back"]
         trips = pair_trips(outs, backs, lo, hi)
+        combos = combos_to_dict(cheapest_combos(outs, backs, lo, hi))
         if trips:
             o, b, total = trips[0]
             best_trip = {"out": o.to_dict(), "back": b.to_dict(), "total": total}
@@ -316,10 +379,29 @@ def build_report(args, names: list[str], offers: list[Offer], errors: dict[str, 
         "best": best.to_dict() if best else None,
         "best_trip": best_trip,
         "best_round_trip": best_round_trip,
+        "combos": combos,
         "confirmed_by": [c.to_dict() for c in confirm(best, flights)] if best else [],
         "calendar": cal,
         "offers": [o.to_dict() for o in flights],
     }
+
+
+def print_combos(combos: dict, cur: str, lo: int, hi: int):
+    labels = {"out_first": f"Cheapest outbound + cheapest return {lo}-{hi} days later",
+              "back_first": f"Cheapest return + cheapest outbound {lo}-{hi} days before"}
+    for k, title in labels.items():
+        c = combos.get(k)
+        if not c:
+            continue
+        star = "  <-- cheaper" if combos.get("best") == k else ""
+        print(f"\n{title}:{star}")
+        for tag, f in (("Out ", c["out"]), ("Back", c["back"])):
+            if f:
+                print(f"  {tag} {f.depart_date} {f.origin}-{f.destination} {f.price:>7,.0f} {cur}  {f.airline_label[:30]}  {f.link or ''}")
+            else:
+                print(f"  {tag} none found in the window")
+        if c["total"] is not None:
+            print(f"  Total {c['total']:,.0f} {cur}, stay {c['stay_days']} days")
 
 
 def write_json(path, report: dict):
@@ -447,6 +529,11 @@ def main(argv=None):
                 print(f"  {dep}{' / ' + ret if ret else ''}  {o}-{d}  from {price:,.0f} {args.currency.upper()}")
         print("\nChecking those dates live for flight details, bags and booking links...")
     offers = run(reqs, sources, errors, workers=args.workers)
+    if mode == "split":
+        searched = {(r.origin, r.destination, r.depart.isoformat()) for r in reqs if not r.return_date}
+        free = [s for s in sources if not s.env_key]  # keyed sources have small monthly quotas
+        if free:
+            offers += complete_windows(args, offers, searched, free, errors)
     if mode == "split" and not args.no_round_trips:
         # Also price the best one-way pairs' exact dates as a single round-trip ticket.
         lo, hi = parse_nights(args.nights)
@@ -496,6 +583,8 @@ def main(argv=None):
     if mode == "split":
         lo, hi = parse_nights(args.nights)
         trips = pair_trips([o for o in offers if o.direction == "out"], [o for o in offers if o.direction == "back"], lo, hi)
+        combos = cheapest_combos([o for o in offers if o.direction == "out"], [o for o in offers if o.direction == "back"], lo, hi)
+        print_combos(combos, cur, lo, hi)
         print(f"\nCheapest trips (two one-way flights, return {lo}-{hi} days later), {args.adults} adult(s):\n")
         for i, (o, b, total) in enumerate(trips[:args.top], 1):
             print(f"{i:>3} {total:>9,.0f} {cur}  out {o.depart_date} {o.origin}-{o.destination} {o.price:,.0f} "

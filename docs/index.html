@@ -106,6 +106,19 @@
   /* trip card */
   .tripLegs { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
   @media (max-width: 680px) { .tripLegs { grid-template-columns: 1fr; } }
+  .combos { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+  @media (max-width: 680px) { .combos { grid-template-columns: 1fr; } }
+  .combo { border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+  .combo.win { border: 2px solid var(--good); }
+  .combo h3 { margin: 0 0 4px; font-size: 15px; }
+  .combo .anchor { font-size: 13px; color: var(--muted); }
+  .combo .ctotal { font-size: 34px; font-weight: 750; letter-spacing: -0.02em; margin-top: 10px; }
+  .combo .stay { font-weight: 650; }
+  .combo .legs { display: grid; gap: 8px; margin-top: 10px; }
+  .combo .leg { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; border-top: 1px solid var(--border); padding-top: 8px; }
+  .combo .leg.anch .lp { color: var(--good); }
+  .combo .lp { font-weight: 750; white-space: nowrap; }
+  .combo .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   .legCard { border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
   .legCard .lh { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .legCard .lp { font-size: 22px; font-weight: 750; }
@@ -131,6 +144,12 @@
     <div class="muted">Real prices appear here after the next scan runs and is published.</div></div>
 
   <section id="app" class="hidden">
+    <div class="card hidden" id="comboCard">
+      <div class="eyebrow">Cheapest one-way flights</div>
+      <div class="muted small" id="comboSub"></div>
+      <div class="combos" id="combos"></div>
+      <div class="banner small hidden" id="gapNote"></div>
+    </div>
     <div class="card" id="heroCard">
       <div class="totalRow">
         <div>
@@ -288,6 +307,94 @@ function buildTrips() {
   return pairs.concat(RTS.filter(legOk).map(o => mkTrip(o, null))).sort((a, b) => a.total - b.total);
 }
 
+// ---- The two trips Nach asked for: start from the cheapest single flight in each direction,
+// then find the cheapest flight the other way within LO..HI days (a maximum, not a fixed stay).
+function cheapestIn(pool, anchorIso, sign) {
+  let best = null;
+  for (const f of pool) {
+    const gap = daysBetween(anchorIso, f.depart_date) * sign;
+    if (gap >= LO && gap <= HI && (!best || f.price < best.price)) best = f;
+  }
+  return best;
+}
+function comboFrom(anchors, pool, sign) {
+  if (!anchors.length) return null;
+  const low = Math.min(...anchors.map(a => a.price));
+  const opts = anchors.filter(a => a.price === low).map(a => {
+    const other = cheapestIn(pool, a.depart_date, sign);
+    const out = sign > 0 ? a : other, back = sign > 0 ? other : a;
+    return { anchor: a, out, back, total: other ? a.price + other.price : null,
+             stay: other ? daysBetween(out.depart_date, back.depart_date) : null };
+  });
+  opts.sort((x, y) => (x.total == null) - (y.total == null) || (x.total || 0) - (y.total || 0) || x.anchor.depart_date.localeCompare(y.anchor.depart_date));
+  return opts[0];
+}
+function buildCombos() {
+  const outs = OUTS.filter(legOk), backs = BACKS.filter(legOk);
+  const c = { outFirst: comboFrom(outs, backs, +1), backFirst: comboFrom(backs, outs, -1), best: null };
+  const priced = ["outFirst", "backFirst"].filter(k => c[k] && c[k].total != null);
+  if (priced.length) c.best = priced.reduce((a, b) => c[b].total < c[a].total ? b : a);
+  return c;
+}
+function comboLeg(o, label, isAnchor) {
+  return `<div class="leg${isAnchor ? " anch" : ""}"><div><div class="dir small muted">${esc(label)}${isAnchor ? " · cheapest" : ""}</div>
+    <div><strong>${esc(fmtFull(o.depart_date))}</strong> · ${esc(o.origin)} → ${esc(o.destination)}</div>
+    <div class="muted small">${esc(o.airlines)} · ${esc(stopsText(o.stops))}${dur(o.duration_min) ? " · " + esc(dur(o.duration_min)) : ""}</div></div>
+    <div class="lp">${esc(money(o.price))}</div></div>`;
+}
+function comboBox(c, key, title, best) {
+  if (!c) return "";
+  const a = c.anchor, isOut = key === "outFirst";
+  const head = `<h3>${esc(title)}${best ? ' <span class="tag">Cheaper</span>' : ""}</h3>
+    <div class="anchor">${esc(money(a.price))} on ${esc(fmtDate(a.depart_date))}, the lowest ${isOut ? "outbound" : "return"} fare on any date</div>`;
+  if (c.total == null) return `<div class="combo">${head}${comboLeg(a, isOut ? "Outbound" : "Return", true)}
+    <p class="muted small">No ${isOut ? "return" : "outbound"} flight found within ${HI} days ${isOut ? "after" : "before"} it.</p></div>`;
+  return `<div class="combo${best ? " win" : ""}" data-k="${key}">${head}
+    <div class="ctotal">${esc(money(c.total))}</div>
+    <div class="stay">${esc(c.stay)} day${c.stay === 1 ? "" : "s"} in ${esc(place(c.out.destination))}${c.back.origin !== c.out.destination ? `, flying home from ${esc(place(c.back.origin))}` : ""}</div>
+    <div class="legs">${comboLeg(c.out, "Outbound", isOut)}${comboLeg(c.back, "Return", !isOut)}</div>
+    <div class="actions">
+      <a class="btn small" target="_blank" rel="noopener" href="${esc(linkOf(c.out))}">Outbound: ${esc(bookLabel(c.out))} ↗</a>
+      <a class="btn small" target="_blank" rel="noopener" href="${esc(linkOf(c.back))}">Return: ${esc(bookLabel(c.back))} ↗</a>
+      <button class="btn small ghost" type="button" data-show="${key}">Show details</button>
+    </div></div>`;
+}
+let COMBOS = null;
+function renderCombos() {
+  if (!SPLIT) { $("comboCard").classList.add("hidden"); return; }
+  COMBOS = buildCombos();
+  const c = COMBOS;
+  if (!c.outFirst && !c.backFirst) { $("comboCard").classList.add("hidden"); return; }
+  $("comboCard").classList.remove("hidden");
+  $("comboSub").textContent = `Two separate one-way tickets. Each starts from the cheapest single flight on any date, then adds the cheapest flight the other way up to ${HI} days apart (any stay from ${LO} to ${HI} days). Bags not included.`;
+  $("combos").innerHTML = comboBox(c.outFirst, "outFirst", "Cheapest outbound + best return", c.best === "outFirst")
+                        + comboBox(c.backFirst, "backFirst", "Cheapest return + best outbound", c.best === "backFirst");
+  $("combos").querySelectorAll("[data-show]").forEach(b => b.addEventListener("click", () => {
+    const x = COMBOS[b.dataset.show]; selectTrip(mkTrip(x.out, x.back));
+  }));
+}
+// Days with prices per route, so gaps in the scan are visible instead of silently skewing the result.
+function renderGaps() {
+  if (!SPLIT) return;
+  const days = new Map();
+  for (const o of OUTS.concat(BACKS)) {
+    const k = `${o.origin}→${o.destination}`;
+    if (!days.has(k)) days.set(k, new Set());
+    days.get(k).add(o.depart_date);
+  }
+  const max = Math.max(0, ...[...days.values()].map(s => s.size));
+  const s = DATA.search || {};
+  const routes = [];
+  const home = OUTS[0]?.origin, dests = [...new Set(OUTS.map(o => o.destination).concat(BACKS.map(o => o.origin)))];
+  for (const d of dests) for (const k of [`${home}→${d}`, `${d}→${home}`]) routes.push(k);
+  const thin = routes.filter(k => (days.get(k)?.size || 0) < max * 0.5);
+  const el = $("gapNote");
+  if (!thin.length || !max) { el.classList.add("hidden"); return; }
+  el.classList.remove("hidden");
+  el.textContent = "Incomplete scan: " + thin.map(k => `${k.replace("→", " to ")} has prices on only ${days.get(k)?.size || 0} days (other routes up to ${max})`).join("; ")
+    + ". Google returned no flights for most of those searches, so a cheaper counterpart may be missing there.";
+}
+
 function load(raw) {
   DATA = Array.isArray(raw) ? { offers: raw } : raw;
   const s = DATA.search || {};
@@ -328,7 +435,7 @@ function load(raw) {
   $("calSub").textContent = SPLIT ? `Cheapest trip (round-trip ticket or outbound + best return within ${HI} days) for each departure day. Tap a day to see its trips.`
                                   : "Lowest round-trip price for each departure day. Tap a day to see its flights.";
   if (!TRIPS.length) $("heroCard").classList.add("hidden");
-  renderHero(); renderCalendar(); renderList(); renderAbout();
+  renderCombos(); renderGaps(); renderHero(); renderCalendar(); renderList(); renderAbout();
 }
 
 function legBlock(o, label) {
@@ -496,9 +603,9 @@ $("tabs").querySelectorAll("button").forEach(b => b.addEventListener("click", ()
 }));
 $("stopsSeg").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
   state.stops = b.dataset.v; $("stopsSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
-  state.trip = null; renderList(); renderHero();
+  state.trip = null; renderList(); renderHero(); renderCombos();
 }));
-$("bagOnly").addEventListener("change", e => { state.bagOnly = e.target.checked; state.trip = null; renderList(); renderHero(); });
+$("bagOnly").addEventListener("change", e => { state.bagOnly = e.target.checked; state.trip = null; renderList(); renderHero(); renderCombos(); });
 $("sortSel").addEventListener("change", e => { state.sort = e.target.value; renderList(); });
 $("backBtn").addEventListener("click", e => { e.preventDefault(); state.trip = null; renderHero(); renderList(); });
 

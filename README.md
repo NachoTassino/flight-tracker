@@ -86,6 +86,14 @@ It also searches **round-trip tickets**, because on many routes they cost less t
 It searches every departure day with a stay in the middle of `--nights`, and the exact dates of the
 10 best one-way pairs. The page puts whichever is cheapest on top. `--no-round-trips` skips them.
 
+**Cheapest one-way flights.** The scan and the page also build two trips from the cheapest single
+flights: (1) the cheapest outbound on any date plus the cheapest return up to 30 days later, and
+(2) the cheapest return on any date plus the cheapest outbound up to 30 days before it. Each shows
+its total and how many days the stay is (anything from 1 to 30), and the cheaper one is highlighted.
+To make sure nothing hides in a gap, the scan retries failed searches once and then searches every
+airport on every day of those two 30-day windows that has no result yet (Google Flights only, so no
+API quota is spent). Routes with far fewer priced days than the others are flagged on the page.
+
 ```powershell
 python -m flightscan --to JAPAN --site                 # pair returns 1-30 days later (default)
 python -m flightscan --to JAPAN --nights 10-30 --site  # stay at least 10 days
