@@ -101,9 +101,9 @@
 <main>
   <h1 id="title">Cheapest flights</h1>
   <div class="muted" id="subtitle"></div>
-  <div id="sampleBanner" class="banner hidden">Example data: these prices are made up. Your real search shows up here after the next scan is published.</div>
-  <div id="emptyMsg" class="card hidden"><strong>No flights published yet.</strong>
-    <div class="muted">Run a scan with <code>--site</code>, then commit and push it.</div></div>
+  <div id="sampleBanner" class="banner hidden">This file is marked as example data, not real prices.</div>
+  <div id="emptyMsg" class="card hidden"><strong>No scan published yet.</strong>
+    <div class="muted">Real prices appear here after the next scan runs and is published.</div></div>
 
   <section id="app" class="hidden">
     <div class="card" id="heroCard">
@@ -406,12 +406,11 @@ $("stopsSeg").querySelectorAll("button").forEach(b => b.addEventListener("click"
 $("bagOnly").addEventListener("change", e => { state.bagOnly = e.target.checked; renderList(); });
 $("sortSel").addEventListener("change", e => { state.sort = e.target.value; renderList(); });
 
-// Latest published scan; falls back to the example until the first one is pushed (?file=x.json picks another file in data/).
+// Latest published scan, real data only (?file=x.json picks another file in data/).
 const file = new URLSearchParams(location.search).get("file") || "latest.json";
 const get = (name) => fetch("data/" + name, { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
 if (/^[\w.-]+\.json$/.test(file)) {
-  get(file).then(d => d || (file === "latest.json" ? get("sample.json") : null))
-    .then(d => d ? load(d) : $("emptyMsg").classList.remove("hidden"));
+  get(file).then(d => d ? load(d) : $("emptyMsg").classList.remove("hidden"));
 }
 </script>
 </body>

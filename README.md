@@ -136,9 +136,7 @@ git commit -m "New scan"
 git push
 ```
 
-The page shows `docs/data/latest.json` and falls back to `docs/data/sample.json` (made-up prices,
-clearly marked) until the first real scan is pushed. You can also open any JSON written with
-`--json` from your computer with the file picker; it stays in your browser.
+The page shows only real scans from `docs/data/latest.json`; until one is pushed it says so.
 Note: the repository is public, so a published scan is visible to anyone with the link.
 
 To preview locally: `python -m http.server -d docs 8000`, then open http://localhost:8000.
