@@ -96,7 +96,9 @@ and 36 Aviasales calls, plus the live rechecks. `--max-calls` (default 60) caps 
 it, flightscan prices only the middle trip length (that is why Ignav uses 33, not 99). The cheapest
 `--recheck` date pairs (default 5) are then searched live on every source, including Google Flights.
 
-Without any API key there is no calendar, so it samples one departure a week instead (slower).
+Without any API key there is no calendar, so it searches Google Flights for every departure day
+instead (about 330 days x 3 airports, so roughly 1,000 searches; slower, and Google blocks some).
+`--step 2` searches every other day to halve that.
 
 ### Fixed dates
 

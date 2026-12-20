@@ -149,10 +149,12 @@ def sweep(args, sources, errors: dict, log=print) -> tuple[list[Offer], list[tup
     found = [o for o in found if one_way or (o.nights is not None and lo <= o.nights <= hi)]
 
     if not found:
-        # No calendar source: sample one departure a week with the middle trip length.
-        step = 7
+        # No calendar source: search departures directly, every --step days (default: every day),
+        # with the middle trip length.
+        step = max(1, args.step)
         stay = None if one_way else (lo + hi) // 2
-        log(f"No calendar source returned prices; sampling one departure every {step} days instead.")
+        log(f"No calendar source returned prices; searching {'every departure day' if step == 1 else f'one departure every {step} days'} "
+            f"with {stay or 'one-way'} nights instead.")
         pairs_out, d = [], start
         while d <= end:
             for o, dst in pairs:
@@ -275,6 +277,8 @@ def main(argv=None):
     g.add_argument("--one-way", action="store_true", help="one-way trips instead of round trips")
     g.add_argument("--recheck", type=int, default=5, help="how many of the cheapest date pairs to recheck live (default 5)")
     g.add_argument("--max-calls", type=int, default=60, help="max calendar calls per source (default 60)")
+    g.add_argument("--step", type=int, default=1,
+                   help="without calendar sources (no API keys): search one departure every N days (default 1 = every day)")
     g2 = p.add_argument_group("fixed dates")
     g2.add_argument("--depart", help="departure date YYYY-MM-DD")
     g2.add_argument("--return", dest="return_date", help="return date YYYY-MM-DD (omit for one-way)")
