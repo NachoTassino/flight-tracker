@@ -45,6 +45,10 @@ class GoogleFlightsSource(Source):
         if segs:
             h, m = segs[0].departure.time
             dep_time = f"{h:02d}:{m:02d}"
+        arr_time = None
+        if segs and getattr(segs[-1], "arrival", None) is not None:
+            h, m = segs[-1].arrival.time
+            arr_time = f"{h:02d}:{m:02d}"
         stops = max(len(segs) - 1, 0) if segs else None
         if req.max_stops is not None and stops is not None and stops > req.max_stops:
             return None
@@ -60,7 +64,9 @@ class GoogleFlightsSource(Source):
             stops=stops,
             duration_min=sum(s.duration for s in segs) or None,
             depart_time=dep_time,
+            arrive_time=arr_time,
             link=google_link(req),
+            book_with="Google Flights",
         )
 
 

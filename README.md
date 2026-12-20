@@ -74,36 +74,63 @@ python -m flightscan --to JAPAN --depart 2027-03-10 --return 2027-03-31
 
 ## Usage
 
+### Any date (recommended)
+
+Leave out `--depart` and flightscan looks at **every departure day** for about the next 11 months,
+finds the cheapest days, then rechecks those days live on every source for the exact flights,
+times, bags and booking links.
+
+```powershell
+# Buenos Aires to Japan, round trip of 14 to 21 nights, any date
+python -m flightscan --to JAPAN --nights 14-21
+
+# Only between May and October, and publish to the website
+python -m flightscan --to JAPAN --earliest 2027-05-01 --latest 2027-10-31 --nights 14-21 --site
+```
+
+How it covers every date without thousands of searches: three sources have price calendars.
+SerpApi prices up to 60 departure days per call, Ignav 31 days per call, and Aviasales a whole
+month per call (cached prices). With `--to JAPAN` (3 airports) and the full 11 months, a scan uses
+about 54 SerpApi searches (the free plan has 250 a month, so about 4 full scans), 33 Ignav requests
+and 36 Aviasales calls, plus the live rechecks. `--max-calls` (default 60) caps each source; above
+it, flightscan prices only the middle trip length (that is why Ignav uses 33, not 99). The cheapest
+`--recheck` date pairs (default 5) are then searched live on every source, including Google Flights.
+
+Without any API key there is no calendar, so it samples one departure a week instead (slower).
+
+### Fixed dates
+
 ```powershell
 # Buenos Aires (EZE) to Japan (Narita, Haneda, Kansai), round trip, +/- 3 days
 python -m flightscan --from EZE --to JAPAN --depart 2027-03-10 --return 2027-03-31 --flex 3
 
 # One-way to Tokyo only, nonstop or 1 stop, save everything to CSV
 python -m flightscan --to TYO --depart 2027-03-10 --max-stops 1 --csv results.csv
-
-# Only the free, no-key sources
-python -m flightscan --to NRT --depart 2027-03-10 --sources google_flights,aviasales
 ```
 
 Aliases: `JAPAN` = NRT, HND, KIX. `TYO`/`TOKYO` = NRT, HND. `OSA` = KIX, ITM. `BUE` = EZE, AEP.
 You can also pass any IATA codes separated by commas.
 
-Watch the search count: every source runs once per airport pair per date. `--to JAPAN --flex 3`
-is 3 airports x 7 dates = 21 searches per source, which uses 21 of SerpApi's 250 monthly searches.
+### Bags and booking links
+
+Each flight shows the bags included when a source says so: Ignav gives checked and carry-on
+allowances, and Google Flights (SerpApi) notes like "Checked baggage for a fee". For the cheapest
+Ignav fares (`--book-links`, default 3) flightscan asks Ignav for a direct airline booking link.
+Other fares link to the Aviasales or Google Flights page for those dates.
 
 ## Website (GitHub Pages)
 
-The `docs/` folder is a small static page that shows a scan: the cheapest fare with a
-"Confirmed by" badge when a second source has the same airports and dates within 5%, a chart of
-the cheapest fare per departure date, the cheapest fare per source, and a sortable, filterable
-table of every offer with its source. It runs entirely in the browser and needs no API keys.
+The `docs/` folder is a page made for planning a trip: the cheapest flight with its dates, times,
+bags and a booking button; a calendar of the cheapest days to fly; and a list of flights you can
+filter by stops and "checked bag included". The same flight found on several sites shows once,
+with "2 sites agree". It runs entirely in the browser and needs no API keys.
 
-Live page: https://nachotassino.github.io/flight-tracker/
+Live page: https://nachotassino.github.io/flight-tracker/docs/
 
 To publish a scan, add `--site`, then commit and push the results file:
 
 ```powershell
-python -m flightscan --to JAPAN --depart 2027-03-10 --return 2027-03-31 --flex 3 --site
+python -m flightscan --to JAPAN --nights 14-21 --site
 git add docs/data/latest.json
 git commit -m "New scan"
 git push
@@ -120,7 +147,9 @@ To preview locally: `python -m http.server -d docs 8000`, then open http://local
 - Default origin is EZE (Buenos Aires Ezeiza) and default destination is JAPAN.
 - Prices are in USD for all sources so they compare directly; offers in another currency are dropped.
 - Google Flights round-trip prices are the round-trip total shown on the outbound list.
-- "Confirmed" means another source found a fare for the same airport pair and dates within 5% of the cheapest.
+- "Confirmed" / "sites agree" means another website (Google Flights, Aviasales, Ignav) has the same airports and dates within 5%. The two Google sources count as one site.
+- A calendar price can be a little lower than the live recheck: calendars are cached and change.
+- Trip lengths on calendars that need one are sampled at the shortest, middle and longest of `--nights`.
 - Prices shown are for all passengers combined, as each source reports them.
 
 ## Tests
