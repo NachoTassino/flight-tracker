@@ -10,7 +10,8 @@ import csv
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from .models import Offer, SearchRequest, SourceUnavailable
 from .sources import ALL_SOURCES
@@ -105,6 +106,38 @@ def confirm(cheapest: Offer, offers: list[Offer], tolerance: float = 0.05) -> li
     return list(hits.values())
 
 
+SITE_JSON = Path(__file__).resolve().parent.parent / "docs" / "data" / "latest.json"
+
+
+def build_report(args, names: list[str], offers: list[Offer], errors: dict[str, list[str]]) -> dict:
+    """Everything the website needs: the search, per-source status and all offers (cheapest first)."""
+    best = offers[0] if offers else None
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "sample": False,
+        "search": {
+            "origin": args.origin.upper(), "destination": args.destination.upper(),
+            "depart": args.depart, "return": args.return_date, "flex": args.flex,
+            "adults": args.adults, "cabin": args.cabin, "currency": args.currency.upper(),
+            "max_stops": args.max_stops,
+        },
+        "sources": {
+            n: {"offers": sum(o.source == n for o in offers), "errors": errors.get(n, [])[:5],
+                "error_count": len(errors.get(n, []))}
+            for n in names
+        },
+        "best": best.to_dict() if best else None,
+        "confirmed_by": [c.to_dict() for c in confirm(best, offers)] if best else [],
+        "offers": [o.to_dict() for o in offers],
+    }
+
+
+def write_json(path, report: dict):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
 def fmt_dur(m):
     return f"{m // 60}h{m % 60:02d}" if m else "-"
 
@@ -134,7 +167,9 @@ def main(argv=None):
     p.add_argument("--sources", default=",".join(ALL_SOURCES), help=f"comma list from: {', '.join(ALL_SOURCES)}")
     p.add_argument("--top", type=int, default=20)
     p.add_argument("--csv", help="write all offers to this CSV file")
-    p.add_argument("--json", help="write all offers to this JSON file")
+    p.add_argument("--json", help="write the search and all offers to this JSON file")
+    p.add_argument("--site", action="store_true",
+                   help="also save results to docs/data/latest.json for the website (commit and push to publish)")
     args = p.parse_args(argv)
 
     names = [s.strip() for s in args.sources.split(",") if s.strip()]
@@ -160,6 +195,9 @@ def main(argv=None):
             print(f"  ! {src}: {len(errs)} failed, e.g. {errs[0]}")
     if other_cur:
         print(f"  ! dropped {len(other_cur)} offers priced in another currency")
+    if args.site:
+        write_json(SITE_JSON, build_report(args, names, offers, errors))
+        print(f"Saved {len(offers)} offers for the website to {SITE_JSON}")
     if not offers:
         print("No offers found.")
         return 1
@@ -198,8 +236,7 @@ def main(argv=None):
             w.writerows(o.to_dict() for o in offers)
         print(f"\nSaved {len(offers)} offers to {args.csv}")
     if args.json:
-        with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump([o.to_dict() for o in offers], fh, indent=2)
+        write_json(args.json, build_report(args, names, offers, errors))
         print(f"Saved {len(offers)} offers to {args.json}")
     return 0
 

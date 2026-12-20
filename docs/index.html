@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight scan results</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-0: #f6f6f4;
+    --surface-1: #ffffff;
+    --border: #e2e2de;
+    --grid: #ececea;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --series-1: #257de0;
+    --series-1-soft: #a9cbf2;
+    --good: #008a17;
+    --warn-bg: #fff4d6;
+    --warn-text: #6b4a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface-0: #111111;
+      --surface-1: #191919;
+      --border: #2e2e2e;
+      --grid: #262626;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --series-1: #338ced;
+      --series-1-soft: #24496f;
+      --good: #0aac23;
+      --warn-bg: #3a2f10;
+      --warn-text: #f2d48a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--surface-0); color: var(--text-primary); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  .muted { color: var(--text-secondary); }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+          padding: 16px; margin-top: 16px; }
+  .banner { background: var(--warn-bg); color: var(--warn-text); border-radius: 8px; padding: 10px 14px;
+            margin-top: 16px; font-weight: 500; }
+  .hero { display: flex; flex-wrap: wrap; gap: 24px; align-items: baseline; }
+  .hero .price { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+           border: 1px solid var(--border); }
+  .badge.ok { color: var(--good); border-color: var(--good); }
+  .grid2 { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
+  .grid2 .card { margin-top: 0; }
+  .controls { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+  .controls label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  select, button, input[type=file] { font: inherit; }
+  button, select { background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+                   border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { cursor: pointer; user-select: none; color: var(--text-secondary); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .tablewrap { overflow-x: auto; }
+  a { color: var(--series-1); }
+  svg text { fill: var(--text-secondary); font-size: 11px; }
+  .bar { fill: var(--series-1); }
+  .bar.dim { fill: var(--series-1-soft); }
+  .gridline { stroke: var(--grid); }
+  #tip { position: fixed; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+         border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-size: 13px;
+         box-shadow: 0 4px 14px rgba(0,0,0,.15); display: none; z-index: 10; }
+  #empty { text-align: center; padding: 40px 16px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Flight scan results</h1>
+  <div class="muted" id="subtitle">Cheapest fares found by flightscan across several sources.</div>
+
+  <div id="sampleBanner" class="banner hidden">Sample data for a demo only. These are not real prices. Run <code>python -m flightscan ... --site</code> and push to publish a real scan.</div>
+  <div id="loadError" class="banner hidden"></div>
+
+  <div id="empty" class="card">
+    <p><strong>No results published yet.</strong></p>
+    <p class="muted">Run a scan with <code>--site</code>, then commit and push <code>docs/data/latest.json</code>.<br>
+      Or open a JSON file from your computer.</p>
+    <p><input type="file" id="fileInput" accept=".json,application/json"> &nbsp;
+       <button id="sampleBtn">Show sample data</button></p>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="card">
+      <div class="hero">
+        <div>
+          <div class="muted">Cheapest offer</div>
+          <div class="price" id="bestPrice"></div>
+        </div>
+        <div id="bestDetail"></div>
+      </div>
+    </div>
+
+    <div class="card controls">
+      <strong>Filter</strong>
+      <span id="sourceFilters" class="controls"></span>
+      <label>Max stops
+        <select id="stopsFilter">
+          <option value="">any</option><option value="0">nonstop</option>
+          <option value="1">1</option><option value="2">2</option>
+        </select>
+      </label>
+      <span style="flex:1"></span>
+      <label class="muted">Open another file <input type="file" id="fileInput2" accept=".json,application/json"></label>
+    </div>
+
+    <div class="grid2" style="margin-top:16px">
+      <div class="card">
+        <h2>Cheapest fare by departure date</h2>
+        <div id="dateChart"></div>
+      </div>
+      <div class="card">
+        <h2>Cheapest fare by source</h2>
+        <div id="sourceChart"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>All offers <span class="muted" id="offerCount"></span></h2>
+      <div class="tablewrap"><table id="table"><thead></thead><tbody></tbody></table></div>
+    </div>
+  </div>
+  <div id="tip"></div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let DATA = null;           // { generated_at, search, offers, sample }
+let sortKey = "price", sortAsc = true;
+const hiddenSources = new Set();
+
+const money = (v, cur) => new Intl.NumberFormat("en-US", { style: "currency", currency: cur || "USD",
+  maximumFractionDigits: 0 }).format(v);
+const dur = (m) => m == null ? "" : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const safeUrl = (u) => /^https?:\/\//i.test(u || "") ? u : null;
+
+function normalize(raw) {
+  // Accept the current format ({search, offers}) and the older plain list of offers.
+  const d = Array.isArray(raw) ? { offers: raw } : raw;
+  d.offers = (d.offers || []).filter(o => typeof o.price === "number")
+    .sort((a, b) => a.price - b.price);
+  return d;
+}
+
+function load(raw) {
+  DATA = normalize(raw);
+  hiddenSources.clear();
+  $("empty").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  $("sampleBanner").classList.toggle("hidden", !DATA.sample);
+  const s = DATA.search || {};
+  const parts = [];
+  const from = s.origin || s.from, to = s.destination || s.to;
+  if (from || to) parts.push(`${from || "?"} to ${to || "?"}`);
+  if (s.depart) parts.push(s.return ? `${s.depart} / ${s.return}` : `${s.depart}, one way`);
+  if (s.flex) parts.push(`±${s.flex} days`);
+  if (s.adults) parts.push(`${s.adults} adult(s), ${s.cabin || "economy"}`);
+  if (DATA.generated_at) parts.push(`scanned ${new Date(DATA.generated_at).toLocaleString()}`);
+  $("subtitle").textContent = parts.join(" · ") || "Cheapest fares found by flightscan.";
+  buildSourceFilters();
+  render();
+}
+
+function buildSourceFilters() {
+  const sources = [...new Set(DATA.offers.map(o => o.source))];
+  $("sourceFilters").innerHTML = sources.map(s =>
+    `<label><input type="checkbox" data-src="${esc(s)}" checked> ${esc(s)}</label>`).join("");
+  $("sourceFilters").querySelectorAll("input").forEach(cb => cb.addEventListener("change", () => {
+    cb.checked ? hiddenSources.delete(cb.dataset.src) : hiddenSources.add(cb.dataset.src);
+    render();
+  }));
+}
+
+function filtered() {
+  const maxStops = $("stopsFilter").value;
+  return DATA.offers.filter(o => !hiddenSources.has(o.source) &&
+    (maxStops === "" || o.stops == null || o.stops <= +maxStops));
+}
+
+// Same rule as the CLI: another source has the same airports and dates within 5%.
+function confirmations(best, offers) {
+  const seen = new Set();
+  return offers.filter(o => o.source !== best.source && o.origin === best.origin &&
+    o.destination === best.destination && o.depart_date === best.depart_date &&
+    (o.return_date || null) === (best.return_date || null) && o.price <= best.price * 1.05 &&
+    !seen.has(o.source) && seen.add(o.source));
+}
+
+function render() {
+  const offers = filtered();
+  $("offerCount").textContent = `(${offers.length})`;
+  if (!offers.length) {
+    $("bestPrice").textContent = "–";
+    $("bestDetail").innerHTML = `<span class="muted">No offers match these filters.</span>`;
+  } else {
+    const b = offers[0];
+    const conf = confirmations(b, offers);
+    $("bestPrice").textContent = money(b.price, b.currency);
+    const link = safeUrl(b.link);
+    $("bestDetail").innerHTML = `
+      <div><strong>${esc(b.origin)} → ${esc(b.destination)}</strong>, ${esc(b.depart_date)}${b.return_date ? " / " + esc(b.return_date) : ""}</div>
+      <div>${esc(b.airlines)} · ${b.stops == null ? "stops unknown" : b.stops === 0 ? "nonstop" : b.stops + " stop(s)"}${b.duration_min ? " · " + dur(b.duration_min) : ""}</div>
+      <div>Found on <strong>${esc(b.source)}</strong>${b.note === "cached" ? " (cached price)" : ""}
+        ${link ? ` · <a href="${esc(link)}" target="_blank" rel="noopener">open</a>` : ""}</div>
+      <div style="margin-top:6px">${conf.length
+        ? `<span class="badge ok">✓ Confirmed by ${conf.map(c => esc(c.source) + " (" + money(c.price, c.currency) + ")").join(", ")}</span>`
+        : `<span class="badge">Not confirmed by a second source within 5%</span>`}</div>`;
+  }
+  renderDateChart(offers);
+  renderSourceChart(offers);
+  renderTable(offers);
+}
+
+function minBy(offers, keyFn) {
+  const m = new Map();
+  for (const o of offers) { const k = keyFn(o); if (!m.has(k) || o.price < m.get(k).price) m.set(k, o); }
+  return m;
+}
+
+const tip = $("tip");
+function showTip(e, html) {
+  tip.innerHTML = html; tip.style.display = "block";
+  const x = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+  tip.style.left = x + "px"; tip.style.top = (e.clientY + 14) + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+
+function niceMax(v) {
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  return [1, 2, 2.5, 5, 10].map(n => n * p).find(n => n >= v);
+}
+
+function renderDateChart(offers) {
+  const el = $("dateChart");
+  const byDate = [...minBy(offers, o => o.depart_date).entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  if (!byDate.length) { el.innerHTML = `<p class="muted">No data.</p>`; return; }
+  const W = 640, H = 240, m = { l: 52, r: 8, t: 10, b: 34 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const max = niceMax(Math.max(...byDate.map(([, o]) => o.price)));
+  const step = iw / byDate.length, bw = Math.max(4, Math.min(36, step - 2));
+  const minPrice = Math.min(...byDate.map(([, o]) => o.price));
+  const y = (v) => m.t + ih - (v / max) * ih;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Cheapest fare by departure date">`;
+  for (let i = 0; i <= 4; i++) {
+    const v = max * i / 4, yy = y(v);
+    svg += `<line class="gridline" x1="${m.l}" x2="${W - m.r}" y1="${yy}" y2="${yy}"/>`;
+    svg += `<text x="${m.l - 6}" y="${yy + 4}" text-anchor="end">${money(v, offers[0].currency)}</text>`;
+  }
+  const labelEvery = Math.ceil(byDate.length / 10);
+  byDate.forEach(([d, o], i) => {
+    const cx = m.l + step * i + step / 2, top = y(o.price), h = m.t + ih - top;
+    const r = Math.min(4, bw / 2, h);
+    // bar with rounded top only, anchored to the baseline
+    svg += `<path class="bar${o.price === minPrice ? "" : " dim"}" d="M${cx - bw / 2},${m.t + ih} V${top + r} q0,-${r} ${r},-${r} H${cx + bw / 2 - r} q${r},0 ${r},${r} V${m.t + ih} Z"/>`;
+    svg += `<rect x="${m.l + step * i}" y="${m.t}" width="${step}" height="${ih}" fill="transparent" data-i="${i}"/>`;
+    if (i % labelEvery === 0) svg += `<text x="${cx}" y="${H - 14}" text-anchor="middle">${d.slice(5)}</text>`;
+  });
+  svg += `</svg>`;
+  el.innerHTML = svg + `<div class="muted" style="font-size:12px">Highlighted bar = cheapest date. Hover a bar for details.</div>`;
+  el.querySelectorAll("rect[data-i]").forEach(r => {
+    const [d, o] = byDate[+r.dataset.i];
+    r.addEventListener("mousemove", e => showTip(e,
+      `<strong>${esc(d)}</strong><br>${money(o.price, o.currency)} · ${esc(o.source)}<br>${esc(o.origin)} → ${esc(o.destination)} · ${esc(o.airlines)}`));
+    r.addEventListener("mouseleave", hideTip);
+  });
+}
+
+function renderSourceChart(offers) {
+  const el = $("sourceChart");
+  const rows = [...minBy(offers, o => o.source).values()].sort((a, b) => a.price - b.price);
+  if (!rows.length) { el.innerHTML = `<p class="muted">No data.</p>`; return; }
+  const max = Math.max(...rows.map(o => o.price));
+  el.innerHTML = rows.map((o, i) => `
+    <div style="margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;font-size:13px">
+        <span>${esc(o.source)}</span><strong>${money(o.price, o.currency)}</strong></div>
+      <svg width="100%" height="10" viewBox="0 0 100 10" preserveAspectRatio="none">
+        <rect class="bar${i === 0 ? "" : " dim"}" x="0" y="1" width="${(o.price / max) * 100}" height="8" rx="2"/></svg>
+      <div class="muted" style="font-size:12px">${esc(o.origin)} → ${esc(o.destination)}, ${esc(o.depart_date)}</div>
+    </div>`).join("");
+}
+
+const COLS = [
+  ["price", "Price", true], ["source", "Source"], ["origin", "From"], ["destination", "To"],
+  ["depart_date", "Depart"], ["return_date", "Return"], ["airlines", "Airlines"],
+  ["stops", "Stops", true], ["duration_min", "Duration", true], ["link", ""],
+];
+
+function renderTable(offers) {
+  const rows = [...offers].sort((a, b) => {
+    const x = a[sortKey], y = b[sortKey];
+    if (x == null) return 1; if (y == null) return -1;
+    const c = typeof x === "number" ? x - y : String(x).localeCompare(String(y));
+    return sortAsc ? c : -c;
+  });
+  $("table").tHead.innerHTML = "<tr>" + COLS.map(([k, label, num]) =>
+    `<th class="${num ? "num" : ""}" data-k="${k}">${label}${k === sortKey ? (sortAsc ? " ▲" : " ▼") : ""}</th>`).join("") + "</tr>";
+  $("table").tBodies[0].innerHTML = rows.slice(0, 500).map(o => {
+    const link = safeUrl(o.link);
+    return `<tr>
+    <td class="num"><strong>${money(o.price, o.currency)}</strong>${o.note === "cached" ? ' <span class="muted">cached</span>' : ""}</td>
+    <td>${esc(o.source)}</td><td>${esc(o.origin)}</td><td>${esc(o.destination)}</td>
+    <td>${esc(o.depart_date)}${o.depart_time ? ' <span class="muted">' + esc(o.depart_time) + "</span>" : ""}</td>
+    <td>${esc(o.return_date || "")}</td><td>${esc(o.airlines)}</td>
+    <td class="num">${o.stops ?? ""}</td><td class="num">${dur(o.duration_min)}</td>
+    <td>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">open</a>` : ""}</td></tr>`;
+  }).join("");
+  $("table").tHead.querySelectorAll("th").forEach(th => th.addEventListener("click", () => {
+    const k = th.dataset.k; if (k === "link") return;
+    sortAsc = k === sortKey ? !sortAsc : true; sortKey = k; render();
+  }));
+}
+
+function readFile(input) {
+  const f = input.files[0]; if (!f) return;
+  f.text().then(t => { load(JSON.parse(t)); $("loadError").classList.add("hidden"); })
+    .catch(err => { $("loadError").textContent = "Could not read that file: " + err.message; $("loadError").classList.remove("hidden"); });
+}
+$("fileInput").addEventListener("change", e => readFile(e.target));
+$("fileInput2").addEventListener("change", e => readFile(e.target));
+$("stopsFilter").addEventListener("change", render);
+$("sampleBtn").addEventListener("click", () =>
+  fetch("data/sample.json").then(r => r.json()).then(load));
+
+// Show the latest published scan if there is one (?file=name.json picks another file in data/).
+const file = new URLSearchParams(location.search).get("file") || "latest.json";
+if (/^[\w.-]+\.json$/.test(file)) {
+  // Falls back to the sample so the page works before the first real scan is pushed.
+  const get = (name) => fetch("data/" + name, { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
+  get(file).then(d => d || (file === "latest.json" ? get("sample.json") : null)).then(d => d && load(d));
+}
+</script>
+</body>
+</html>
