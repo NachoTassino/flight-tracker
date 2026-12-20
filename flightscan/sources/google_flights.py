@@ -9,6 +9,14 @@ from ..models import Offer, SearchRequest, SourceUnavailable
 from .base import Source
 
 
+def hhmm(t) -> str | None:
+    """Google sometimes gives (hour,) with no minutes, or nothing at all."""
+    t = list(t or [])
+    if not t:
+        return None
+    return f"{t[0]:02d}:{(t[1] if len(t) > 1 else 0):02d}"
+
+
 class GoogleFlightsSource(Source):
     name = "google_flights"
     signup_url = "pip install faster-flights"
@@ -41,14 +49,10 @@ class GoogleFlightsSource(Source):
         if not getattr(f, "price", None):
             return None
         segs = list(getattr(f, "flights", []) or [])
-        dep_time = None
-        if segs:
-            h, m = segs[0].departure.time
-            dep_time = f"{h:02d}:{m:02d}"
+        dep_time = hhmm(segs[0].departure.time) if segs else None
         arr_time = None
         if segs and getattr(segs[-1], "arrival", None) is not None:
-            h, m = segs[-1].arrival.time
-            arr_time = f"{h:02d}:{m:02d}"
+            arr_time = hhmm(segs[-1].arrival.time)
         stops = max(len(segs) - 1, 0) if segs else None
         if req.max_stops is not None and stops is not None and stops > req.max_stops:
             return None

@@ -158,3 +158,10 @@ def test_anytime_sweep_then_recheck(monkeypatch, tmp_path):
     rep = json.loads(out.read_text())
     assert rep["search"]["mode"] == "anytime" and len(rep["calendar"]) == 46
     assert rep["offers"][0]["bags_checked"] == 2 and rep["offers"][0]["nights"] == 14
+
+
+def test_google_hhmm_handles_short_times():
+    from flightscan.sources.google_flights import hhmm
+    assert hhmm((7, 5)) == "07:05"
+    assert hhmm((7,)) == "07:00"
+    assert hhmm(None) is None
