@@ -91,6 +91,31 @@ You can also pass any IATA codes separated by commas.
 Watch the search count: every source runs once per airport pair per date. `--to JAPAN --flex 3`
 is 3 airports x 7 dates = 21 searches per source, which uses 21 of SerpApi's 250 monthly searches.
 
+## Website (GitHub Pages)
+
+The `docs/` folder is a small static page that shows a scan: the cheapest fare with a
+"Confirmed by" badge when a second source has the same airports and dates within 5%, a chart of
+the cheapest fare per departure date, the cheapest fare per source, and a sortable, filterable
+table of every offer with its source. It runs entirely in the browser and needs no API keys.
+
+Live page: https://nachotassino.github.io/flight-tracker/
+
+To publish a scan, add `--site`, then commit and push the results file:
+
+```powershell
+python -m flightscan --to JAPAN --depart 2027-03-10 --return 2027-03-31 --flex 3 --site
+git add docs/data/latest.json
+git commit -m "New scan"
+git push
+```
+
+The page shows `docs/data/latest.json` and falls back to `docs/data/sample.json` (made-up prices,
+clearly marked) until the first real scan is pushed. You can also open any JSON written with
+`--json` from your computer with the file picker; it stays in your browser.
+Note: the repository is public, so a published scan is visible to anyone with the link.
+
+To preview locally: `python -m http.server -d docs 8000`, then open http://localhost:8000.
+
 ## Assumptions in v0.1
 - Default origin is EZE (Buenos Aires Ezeiza) and default destination is JAPAN.
 - Prices are in USD for all sources so they compare directly; offers in another currency are dropped.

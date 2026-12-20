@@ -22,6 +22,7 @@ id_ed25519*
 # Search output
 *.csv
 results*.json
+!docs/data/*.json
 
 # OS / editor
 .DS_Store
