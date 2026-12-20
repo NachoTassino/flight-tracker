@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .models import Offer, SearchRequest, SourceUnavailable
 from .sources import ALL_SOURCES
+from .history import load_previous, merge_offers
 from .split import cheapest_combos, combos_to_dict, missing_window_days, pair_trips, trip_calendar
 
 # Shortcuts for a whole country/city. Assumption: main international airports only.
@@ -480,6 +481,8 @@ def main(argv=None):
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--top", type=int, default=20)
     p.add_argument("--csv", help="write all flights to this CSV file")
+    p.add_argument("--fresh", action="store_true",
+                   help="with --site: publish only this scan's flights instead of keeping earlier scans' results")
     p.add_argument("--json", help="write the search, price calendar and all flights to this JSON file")
     p.add_argument("--site", action="store_true",
                    help="also save results to docs/data/latest.json for the website (commit and push to publish)")
@@ -574,8 +577,19 @@ def main(argv=None):
     if other_cur:
         print(f"  ! dropped {len(other_cur)} offers priced in another currency")
     if args.site:
-        write_json(SITE_JSON, build_report(args, names, offers, errors, calendar))
-        print(f"Saved {len(offers)} flights for the website to {SITE_JSON}")
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        site_offers = offers
+        if not args.fresh:
+            old = load_previous(SITE_JSON)
+            site_offers = merge_offers(offers, old, set(expand(args.origin)), now)
+            kept = len(site_offers) - len(offers)
+            if kept:
+                print(f"Kept {kept} flights from earlier scans that this scan did not search again (--fresh to drop them)")
+        if site_offers:
+            write_json(SITE_JSON, build_report(args, names, site_offers, errors, calendar))
+            print(f"Saved {len(site_offers)} flights for the website to {SITE_JSON}")
+        else:
+            print("No flights found, so the website file was left as it was.")
     if not offers:
         print("No flights found.")
         return 1

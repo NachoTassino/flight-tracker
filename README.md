@@ -140,7 +140,11 @@ with "2 sites agree". It runs entirely in the browser and needs no API keys.
 
 Live page: https://nachotassino.github.io/flight-tracker/docs/
 
-To publish a scan, add `--site`, then commit and push the results file:
+To publish a scan, add `--site`, then commit and push the results file. Publishing **keeps earlier
+real results**: flights from the previous file stay unless this scan searched the same route and
+dates again (then the new price wins). Past departures and prices older than 7 days are dropped,
+and the page shows "price seen ..." for fares from an earlier scan. `--fresh` publishes only this
+scan. A scan that finds nothing leaves the file as it was.
 
 ```powershell
 python -m flightscan --to JAPAN --site

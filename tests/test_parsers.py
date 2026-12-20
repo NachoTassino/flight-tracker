@@ -274,3 +274,22 @@ def test_complete_windows_searches_every_missing_day(monkeypatch):
     want_back = {(a, "EZE", d) for a in ("NRT", "HND") for d in ("2027-02-07", "2027-02-08", "2027-02-09")}
     want_out = {("EZE", a, d) for a in ("NRT", "HND") for d in ("2027-03-09", "2027-03-08", "2027-03-07")}
     assert set(seen) == (want_back - {("NRT", "EZE", "2027-02-07")}) | want_out
+
+
+def test_merge_keeps_earlier_scans_unless_searched_again(tmp_path):
+    import json
+    from datetime import date
+    from flightscan.history import load_previous, merge_offers
+    old_file = tmp_path / "latest.json"
+    old_rt = Offer("google_flights", 1886, "USD", "EZE", "NRT", "2027-02-18", "2027-03-07", ["Ethiopian"])
+    old_ow = Offer("google_flights", 1500, "USD", "EZE", "NRT", "2027-02-06", direction="out")
+    past = Offer("google_flights", 100, "USD", "EZE", "NRT", "2026-01-01", direction="out")
+    old_file.write_text(json.dumps({"generated_at": "2026-12-20T13:06:23+00:00", "sample": False,
+                                    "offers": [o.to_dict() for o in (old_rt, old_ow, past)]}))
+    old = load_previous(old_file)
+    new = [Offer("google_flights", 1349, "USD", "EZE", "NRT", "2027-02-06", direction="out")]
+    merged = merge_offers(new, old, {"EZE"}, "2026-12-20T13:32:31+00:00", max_age_days=3650, today=date(2026, 12, 20))
+    assert [(o.price, o.direction, o.scanned_at[11:16]) for o in merged] == [(1349, "out", "13:32"), (1886, "rt", "13:06")]
+    sample = tmp_path / "sample.json"
+    sample.write_text(json.dumps({"sample": True, "offers": [old_rt.to_dict()]}))
+    assert load_previous(sample) == []

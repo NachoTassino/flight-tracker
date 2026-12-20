@@ -45,6 +45,7 @@ class Offer:
     fare_name: str | None = None      # e.g. "Economy Classic"
     direction: str | None = None      # one-way trips: "out" (home to destination) or "back"
     kind: str = "flight"              # "flight" = an itinerary; "calendar" = a price for a date pair only
+    scanned_at: str | None = None     # when the scan that found this price ran (ISO time)
     ref: str | None = None            # source-specific id, e.g. Ignav's ignav_id (not exported)
 
     @property
@@ -63,6 +64,21 @@ class Offer:
         d["airlines"] = self.airline_label
         d["nights"] = self.nights
         return d
+
+
+OFFER_FIELDS = None
+
+
+def offer_from_dict(d: dict) -> Offer:
+    """Rebuild an Offer from the website JSON (to_dict output)."""
+    global OFFER_FIELDS
+    if OFFER_FIELDS is None:
+        from dataclasses import fields
+        OFFER_FIELDS = {f.name for f in fields(Offer)} - {"ref"}
+    kw = {k: v for k, v in d.items() if k in OFFER_FIELDS}
+    a = kw.get("airlines")
+    kw["airlines"] = [x.strip() for x in a.split(",")] if isinstance(a, str) and a != "?" else (a if isinstance(a, list) else [])
+    return Offer(**kw)
 
 
 class SourceUnavailable(Exception):
